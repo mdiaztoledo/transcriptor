@@ -660,16 +660,17 @@ pub(crate) async fn resolve_runtime_profile(
     if engine != crate::models::ModelEngine::LlamaCpp {
         return Err(AppError::Ai("El modelo elegido no es un modelo de IA local (GGUF).".to_string()));
     }
-    let use_gpu = state
+    let gpu_allowed = crate::stt::whisper_server::gpu_allowed();
+    let preferred = state
         .hardware
         .lock()
-        .map(|h| !matches!(h.recommended_backend, crate::stt::hardware::ComputeBackend::Cpu))
-        .unwrap_or(false);
+        .map(|h| crate::ai::local_llm::preferred_backends(&h, gpu_allowed))
+        .unwrap_or_else(|_| vec![crate::models::catalog::LlamaBackend::Cpu]);
     let server = Arc::clone(&state.local_llm);
     let models_dir = state.models_dir.clone();
     let ctx = profile.context_window.clamp(2048, 32_768);
     let base_url = tokio::task::spawn_blocking(move || {
-        server.ensure_running(&models_dir, &model_id, &model_path, ctx, use_gpu)
+        server.ensure_running(&models_dir, &model_id, &model_path, ctx, &preferred)
     })
     .await
     .map_err(|err| AppError::Ai(format!("No se pudo arrancar la IA local ({err}).")))??;

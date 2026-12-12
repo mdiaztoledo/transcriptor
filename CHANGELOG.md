@@ -1,5 +1,17 @@
 # Cambios
 
+## 0.6.0
+
+- **Asistente de IA local con tres motores**: CUDA (NVIDIA), Vulkan (NVIDIA, AMD, Intel) y solo procesador. La
+  aplicación elige el mejor instalado para el equipo; Modelos marca como «Recomendado» el que conviene descargar.
+  El motor CUDA incluye sus librerías (sin instalar CUDA). Medido con Qwen 3.5 9B en una RTX 3090: 129 tokens/s
+  con CUDA, 109 con Vulkan y 8 en CPU.
+- **Ajuste «Aceleración por gráfica»** aplicado también al asistente: «Solo procesador» ya no usa la gráfica.
+- **Asistente**: flash attention activado y hilos ajustados (pocos con la gráfica, uno por núcleo físico en CPU).
+- **Whisper en CPU**: un hilo por núcleo físico en lugar de un máximo de 8. Medido en un Ryzen de 12 núcleos:
+  un 20 % más rápido (Whisper Small: 1,9 s frente a 2,4 s por cada 10 s de audio).
+- Licencia MIT y avisos de terceros (THIRD-PARTY-NOTICES.md).
+
 ## 0.5.1
 
 - **Cambiar modelo e idioma sin cortar la grabación**: con la transcripción parada, el modelo y el idioma de Grabar

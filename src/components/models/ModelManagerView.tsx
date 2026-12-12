@@ -83,7 +83,13 @@ function ModelRow({ model }: { model: ModelStatusItem }) {
           </div>
           <div title={model.compatibilityReason}>
             <p className="text-zinc-400">En tu equipo</p>
-            <p className={`truncate font-medium ${compat.cls}`}>{model.engine === "llamaRuntime" || model.engine === "whisperRuntime" ? "—" : compat.label}</p>
+            <p className={`truncate font-medium ${compat.cls}`}>{model.engine === "llamaRuntime" || model.engine === "whisperRuntime"
+                ? model.compatibility === "optimal"
+                  ? "Recomendado"
+                  : model.compatibility === "compatible"
+                    ? "Opcional"
+                    : "No aplica"
+                : compat.label}</p>
           </div>
         </div>
         <div className="flex w-56 shrink-0 justify-end gap-1.5">
@@ -188,6 +194,7 @@ function LocalLlmStatusBar() {
     return () => clearInterval(t);
   }, []);
   if (!status?.running) return null;
+  const backendLabel = { cuda: "NVIDIA CUDA", vulkan: "Vulkan (gráfica)", cpu: "solo procesador" }[status.backend ?? ""] ?? "";
   return (
     <Banner
       tone="success"
@@ -197,7 +204,7 @@ function LocalLlmStatusBar() {
         </button>
       }
     >
-      La IA local está cargada en memoria ({status.modelId}). Se descarga sola al cerrar la aplicación.
+      La IA local está cargada en memoria ({status.modelId}){backendLabel && `, con ${backendLabel}`}. Se descarga sola al cerrar la aplicación.
     </Banner>
   );
 }

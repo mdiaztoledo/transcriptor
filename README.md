@@ -4,6 +4,10 @@ Aplicación de escritorio para **Windows 11** que transcribe audio en tiempo rea
 
 Hecha con Tauri 2 (Rust) y React + TypeScript. Interfaz en español.
 
+## Licencia
+
+MIT, ver [LICENSE](LICENSE). Los componentes de terceros y sus licencias están en [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## Qué hace
 
 - **Transcripción en directo** de tu micrófono, de todo el sonido del sistema o de una aplicación concreta (Teams, Zoom, Meet, el navegador…), con distinción entre «tú» y «los demás». Motores Whisper y Sherpa-ONNX, con detección de voz Silero.
@@ -12,7 +16,7 @@ Hecha con Tauri 2 (Rust) y React + TypeScript. Interfaz en español.
 - **Audio ligero**: las grabaciones se guardan en **Opus** (≈16 MB por cada 90 min) por defecto; también MP3, FLAC o WAV. Conversión de grabaciones antiguas y mantenimiento de la carpeta de audio (archivos sin optimizar, huérfanos, grandes o antiguos).
 - **Importar audio y vídeo de otros programas**, varios a la vez: MP3, M4A/AAC, Opus, Vorbis, FLAC, WAV, AIFF, MP4, MKV, WebM…
 - **Biblioteca**: carpetas, etiquetas, favoritas, archivo y papelera, búsqueda de texto completo (transcripciones y documentos), notas con marca de tiempo, edición de fragmentos y hablantes, exportación a TXT, Markdown, SRT, VTT y JSON.
-- **Asistente de IA**: actas, resúmenes, tareas, traducción de sesiones y preguntas sobre una o varias reuniones. Usa Ollama, LM Studio, cualquier API compatible con OpenAI, Anthropic o Gemini, o un **modelo local integrado** (llama.cpp con Vulkan) descargable desde el catálogo o desde Hugging Face. Las claves de API se guardan en el Administrador de credenciales de Windows.
+- **Asistente de IA**: actas, resúmenes, tareas, traducción de sesiones y preguntas sobre una o varias reuniones. Usa Ollama, LM Studio, cualquier API compatible con OpenAI, Anthropic o Gemini, o un **modelo local integrado** (llama.cpp) descargable desde el catálogo o desde Hugging Face. Las claves de API se guardan en el Administrador de credenciales de Windows.
 
 ## Instalación
 
@@ -23,7 +27,17 @@ Descarga el instalador desde la sección **[Releases](../../releases)**:
 
 Los modelos no vienen incluidos: la primera vez, abre **Modelos** y descarga la detección de voz (Silero VAD) y al menos un modelo de transcripción. Para empezar, *Whisper Small* va bien en cualquier equipo y *large-v3-turbo* es lo mejor con una gráfica NVIDIA.
 
-**Aceleración NVIDIA**: en **Modelos → Transcripción**, descarga «Aceleración NVIDIA (CUDA) para Whisper» (≈735 MB, incluye las librerías CUDA). Requiere un driver NVIDIA reciente. En **Ajustes → General** puedes forzar el uso del procesador.
+### Aceleración por gráfica
+
+La sección **Modelos** marca como «Recomendado» el motor adecuado para tu equipo. En **Ajustes → General → Aceleración por gráfica** puedes forzar el uso del procesador.
+
+| | Transcripción (Whisper) | Asistente de IA local |
+|---|---|---|
+| **NVIDIA** | «Aceleración NVIDIA (CUDA) para Whisper» (≈735 MB) | «Motor de IA local · CUDA» (≈770 MB) o Vulkan |
+| **AMD / Intel** | Procesador | «Motor de IA local · Vulkan» (≈39 MB) |
+| **Sin gráfica** | Procesador (un hilo por núcleo físico) | «Motor de IA local · solo procesador» (≈26 MB) |
+
+Medido en una RTX 3090 con un Ryzen 9 5900X (12 núcleos): Whisper large-v3-turbo tarda 0,9 s en GPU frente a 7,7 s en CPU por cada 10 s de audio. El asistente con Qwen 3.5 9B genera unos 129 tokens/s con CUDA, 109 con Vulkan y 8 en CPU. Los motores incluyen sus librerías: no hay que instalar CUDA ni nada más, solo un driver de la gráfica reciente.
 
 ## Compilar desde el código
 
@@ -56,6 +70,7 @@ Para ver solo la interfaz en el navegador, sin el backend nativo: `npm run dev` 
 - `src/`: interfaz React (vistas, almacenes Zustand, puente con Tauri).
 - `src-tauri/src/`: backend Rust: captura de audio WASAPI, VAD, motores de transcripción, códecs de audio, base de datos SQLite (FTS5 + sqlite-vec), proveedores de IA y modelo local.
 - `CHANGELOG.md`: historial de cambios por versión.
+- `THIRD-PARTY-NOTICES.md`: licencias de las dependencias.
 
 ## Privacidad
 

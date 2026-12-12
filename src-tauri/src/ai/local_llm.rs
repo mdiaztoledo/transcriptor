@@ -16,9 +16,10 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use crate::error::AppError;
+use crate::models::catalog::LlamaBackend;
+use crate::stt::hardware::HardwareReport;
 
 /// Folder (inside the models dir) where the llama.cpp runtime is extracted.
-pub const LLAMA_RUNTIME_DIR: &str = "llama.cpp";
 pub const LLAMA_SERVER_EXE: &str = "llama-server.exe";
 /// Fixed profile id used for the built-in local assistant.
 pub const LOCAL_PROFILE_ID: &str = "profile-local-llm";
@@ -30,6 +31,8 @@ pub struct LocalLlmStatus {
     pub model_id: Option<String>,
     pub base_url: Option<String>,
     pub runtime_installed: bool,
+    /// "cuda" | "vulkan" | "cpu": the build that is (or would be) used.
+    pub backend: Option<String>,
 }
 
 struct RunningServer {
@@ -38,6 +41,7 @@ struct RunningServer {
     model_path: PathBuf,
     port: u16,
     ctx: u32,
+    backend: LlamaBackend,
 }
 
 pub struct LocalLlmServer {
@@ -50,12 +54,61 @@ impl Default for LocalLlmServer {
     }
 }
 
-pub fn runtime_dir(models_dir: &Path) -> PathBuf {
-    models_dir.join(LLAMA_RUNTIME_DIR)
+pub fn runtime_dir_for(models_dir: &Path, backend: LlamaBackend) -> PathBuf {
+    models_dir.join(backend.dir_name())
 }
 
-pub fn server_exe(models_dir: &Path) -> PathBuf {
-    runtime_dir(models_dir).join(LLAMA_SERVER_EXE)
+pub fn server_exe_for(models_dir: &Path, backend: LlamaBackend) -> PathBuf {
+    runtime_dir_for(models_dir, backend).join(LLAMA_SERVER_EXE)
+}
+
+/// What the machine can use, in order of preference. CUDA needs an NVIDIA card with a
+/// CUDA-capable driver; Vulkan any GPU with a Vulkan driver; CPU always works.
+pub fn preferred_backends(hw: &HardwareReport, gpu_allowed: bool) -> Vec<LlamaBackend> {
+    let mut out = Vec::new();
+    if gpu_allowed {
+        if hw.gpus.iter().any(|g| g.supports_cuda) {
+            out.push(LlamaBackend::Cuda);
+        }
+        if hw.gpus.iter().any(|g| g.supports_vulkan && (g.is_dedicated || g.shared_memory_mb >= 4_096)) {
+            out.push(LlamaBackend::Vulkan);
+        }
+    }
+    out.push(LlamaBackend::Cpu);
+    out
+}
+
+/// First preferred build that is installed. If the CPU was asked for but only a GPU
+/// build is installed, that build runs with every layer on the CPU.
+pub fn pick_installed(models_dir: &Path, preferred: &[LlamaBackend]) -> Option<(LlamaBackend, bool)> {
+    let installed = |b: LlamaBackend| server_exe_for(models_dir, b).is_file();
+    if let Some(b) = preferred.iter().copied().find(|b| installed(*b)) {
+        return Some((b, b != LlamaBackend::Cpu));
+    }
+    LlamaBackend::all().into_iter().find(|b| installed(*b)).map(|b| (b, false))
+}
+
+pub fn any_runtime_installed(models_dir: &Path) -> bool {
+    LlamaBackend::all().into_iter().any(|b| server_exe_for(models_dir, b).is_file())
+}
+
+fn backend_name(b: LlamaBackend) -> &'static str {
+    match b {
+        LlamaBackend::Cuda => "cuda",
+        LlamaBackend::Vulkan => "vulkan",
+        LlamaBackend::Cpu => "cpu",
+    }
+}
+
+/// Threads for prompt processing and generation. Generation is memory-bound, so one
+/// thread per physical core is best on the CPU; with every layer on the GPU the CPU
+/// only feeds it and a few threads suffice.
+fn llm_threads(gpu_layers: bool) -> u32 {
+    if gpu_layers {
+        4
+    } else {
+        crate::stt::whisper_engine::cpu_threads()
+    }
 }
 
 pub(crate) fn free_local_port() -> Result<u16, AppError> {
@@ -83,7 +136,8 @@ impl LocalLlmServer {
                     running: false,
                     model_id: None,
                     base_url: None,
-                    runtime_installed: server_exe(models_dir).is_file(),
+                    runtime_installed: any_runtime_installed(models_dir),
+                    backend: None,
                 }
             }
         };
@@ -97,7 +151,8 @@ impl LocalLlmServer {
             running: guard.is_some(),
             model_id: guard.as_ref().map(|s| s.model_id.clone()),
             base_url: guard.as_ref().map(|s| format!("http://127.0.0.1:{}/v1", s.port)),
-            runtime_installed: server_exe(models_dir).is_file(),
+            runtime_installed: any_runtime_installed(models_dir),
+            backend: guard.as_ref().map(|s| backend_name(s.backend).to_string()),
         }
     }
 
@@ -109,14 +164,14 @@ impl LocalLlmServer {
         model_id: &str,
         model_path: &Path,
         ctx: u32,
-        use_gpu: bool,
+        preferred: &[LlamaBackend],
     ) -> Result<String, AppError> {
-        let exe = server_exe(models_dir);
-        if !exe.is_file() {
+        let Some((backend, use_gpu)) = pick_installed(models_dir, preferred) else {
             return Err(AppError::Ai(
                 "Falta el motor de IA local. Descárgalo en Modelos → Asistente IA (llama.cpp).".to_string(),
             ));
-        }
+        };
+        let exe = server_exe_for(models_dir, backend);
         if !model_path.is_file() {
             return Err(AppError::Ai(format!(
                 "No se encuentra el modelo de IA local en {}.",
@@ -131,7 +186,7 @@ impl LocalLlmServer {
 
         if let Some(srv) = guard.as_mut() {
             let alive = matches!(srv.child.try_wait(), Ok(None));
-            if alive && srv.model_path == model_path && srv.ctx >= ctx {
+            if alive && srv.model_path == model_path && srv.ctx >= ctx && srv.backend == backend {
                 return Ok(format!("http://127.0.0.1:{}/v1", srv.port));
             }
             let _ = srv.child.kill();
@@ -140,17 +195,18 @@ impl LocalLlmServer {
         }
 
         let port = free_local_port()?;
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().saturating_sub(1).max(1))
-            .unwrap_or(4);
+        let threads = llm_threads(use_gpu);
         let mut cmd = Command::new(&exe);
-        cmd.current_dir(runtime_dir(models_dir))
+        cmd.current_dir(runtime_dir_for(models_dir, backend))
             .arg("--model")
             .arg(model_path)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["--ctx-size", &ctx.to_string()])
             .args(["--threads", &threads.to_string()])
             .args(["--n-gpu-layers", if use_gpu { "999" } else { "0" }])
+            // Flash attention cuts memory and speeds up long prompts on every backend;
+            // "auto" lets llama.cpp turn it off where a backend does not support it.
+            .args(["--flash-attn", "auto"])
             .arg("--jinja")
             // Summaries and translations don't benefit from long hidden "thinking";
             // skipping it makes reasoning models (Qwen 3.5+, Gemma 4) answer much sooner.
@@ -190,13 +246,14 @@ impl LocalLlmServer {
             std::thread::sleep(Duration::from_millis(400));
         }
 
-        info!(model_id, port, ctx, "Servidor de IA local listo");
+        info!(model_id, port, ctx, backend = backend_name(backend), gpu = use_gpu, "Servidor de IA local listo");
         *guard = Some(RunningServer {
             child,
             model_id: model_id.to_string(),
             model_path: model_path.to_path_buf(),
             port,
             ctx,
+            backend,
         });
         Ok(format!("http://127.0.0.1:{port}/v1"))
     }
@@ -280,7 +337,7 @@ mod tests {
         let st = srv.status(&dir);
         assert!(!st.running && !st.runtime_installed);
         let err = srv
-            .ensure_running(&dir, "x", &dir.join("m.gguf"), 4096, false)
+            .ensure_running(&dir, "x", &dir.join("m.gguf"), 4096, &[LlamaBackend::Cpu])
             .expect_err("no runtime");
         assert!(err.to_string().contains("motor de IA local"));
     }
@@ -301,5 +358,69 @@ mod tests {
         extract_zip_safe(&zip_path, &dir.join("out")).expect("extract");
         assert!(dir.join("out").join("llama-server.exe").is_file());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod live_server {
+    use super::*;
+
+    /// Starts each installed llama.cpp build through the app's own code path and
+    /// times a short completion. Run manually:
+    /// `LLM_BENCH_MODELS=<dir with llama.cpp*, llama.cpp-cuda, llama.cpp-cpu> LLM_BENCH_MODEL=<gguf> cargo test --release --lib live_server -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore = "needs LLM_BENCH_MODELS and LLM_BENCH_MODEL"]
+    fn each_backend_starts_and_answers() {
+        let (Ok(dir), Ok(model)) = (std::env::var("LLM_BENCH_MODELS"), std::env::var("LLM_BENCH_MODEL")) else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        for backend in LlamaBackend::all() {
+            if !server_exe_for(&dir, backend).is_file() {
+                println!("{:?}: no instalado", backend);
+                continue;
+            }
+            let srv = LocalLlmServer::new();
+            let started = Instant::now();
+            let url = srv
+                .ensure_running(&dir, "bench", Path::new(&model), 4096, &[backend])
+                .expect("server starts");
+            let load = started.elapsed();
+            let port: u16 = url.trim_end_matches("/v1").rsplit(':').next().and_then(|p| p.parse().ok()).expect("port");
+            let body = r#"{"messages":[{"role":"user","content":"Resume en una frase: la reunión trató el presupuesto de 2027 y se acordó revisarlo en enero."}],"max_tokens":64,"temperature":0}"#;
+            let t = Instant::now();
+            let reply = post_json(port, "/v1/chat/completions", body);
+            let json: serde_json::Value = serde_json::from_str(&reply).expect("json reply");
+            let text = json["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string();
+            let tps = json["timings"]["predicted_per_second"].as_f64().unwrap_or(0.0);
+            println!(
+                "{:?}: arranque {:.1}s · respuesta {} ms · {:.0} tok/s · \"{}\"",
+                backend,
+                load.as_secs_f32(),
+                t.elapsed().as_millis(),
+                tps,
+                text.chars().take(90).collect::<String>()
+            );
+            assert!(!text.is_empty(), "{backend:?} returned no text");
+            srv.stop();
+        }
+    }
+
+    fn post_json(port: u16, path: &str, body: &str) -> String {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).expect("write");
+        let mut out = String::new();
+        s.read_to_string(&mut out).expect("read");
+        let body = out.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+        // Tolerate a chunked body: keep from the first '{' to the last '}'.
+        match (body.find('{'), body.rfind('}')) {
+            (Some(a), Some(b)) => body[a..=b].to_string(),
+            _ => body,
+        }
     }
 }

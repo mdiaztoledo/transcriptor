@@ -60,6 +60,8 @@ export interface LocalLlmStatus {
   modelId: string | null;
   baseUrl: string | null;
   runtimeInstalled: boolean;
+  /** "cuda" | "vulkan" | "cpu" for the build that is loaded. */
+  backend: string | null;
 }
 
 export const LOCAL_PROFILE_ID = "profile-local-llm";

@@ -37,6 +37,10 @@ pub fn set_gpu_allowed(allowed: bool) {
 }
 
 /// The official zip unpacks into a `Release` folder; accept both layouts.
+pub fn gpu_allowed() -> bool {
+    GPU_ALLOWED.load(Ordering::Acquire)
+}
+
 pub fn server_exe(models_dir: &Path) -> PathBuf {
     let root = models_dir.join(WHISPER_RUNTIME_DIR);
     let nested = root.join("Release").join(WHISPER_SERVER_EXE);

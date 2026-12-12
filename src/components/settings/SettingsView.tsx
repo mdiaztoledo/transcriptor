@@ -674,10 +674,12 @@ export function SettingsView() {
           ) : settingsTab === "general" ? (
             <section className="panel">
               <Row
-                title="Aceleración de la transcripción"
+                title="Aceleración por gráfica"
                 description={
                   <>
-                    «Automática» usa la tarjeta gráfica NVIDIA si has descargado el motor CUDA (Modelos → Transcripción); si no, el procesador.
+                    Para la transcripción y el asistente de IA local. «Automática» usa la gráfica si hay un motor descargado
+                    para ella (CUDA en NVIDIA; Vulkan en AMD, Intel o NVIDIA para el asistente) y si no, el procesador. «Solo
+                    procesador» no usa la gráfica aunque esté disponible.
                     {" "}
                     <button type="button" className="underline" onClick={() => useAppStore.getState().openModels("transcription")}>
                       Ir a Modelos

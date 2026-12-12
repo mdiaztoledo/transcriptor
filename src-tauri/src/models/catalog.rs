@@ -224,21 +224,9 @@ pub fn curated_catalog() -> Vec<ModelCatalogEntry> {
             relative_speed: "Muy rápida en CPU (INT8)".to_string(),
             description: "Modelo ONNX cuantizado para búsqueda semántica y RAG multisesión 100% offline sin depender de Ollama.".to_string(),
         },
-        ModelCatalogEntry {
-            id: LLAMA_RUNTIME_ID.to_string(),
-            name: "Motor de IA local (llama.cpp)".to_string(),
-            engine: ModelEngine::LlamaRuntime,
-            filename: "llama.cpp".to_string(),
-            url: llama_runtime_url().to_string(),
-            size_bytes: llama_runtime_size(),
-            sha256: Some(llama_runtime_sha().to_string()),
-            languages: vec!["multilingual".to_string()],
-            estimated_vram_mb: 0,
-            estimated_ram_mb: 0,
-            spanish_quality: "—".to_string(),
-            relative_speed: "—".to_string(),
-            description: "Ejecuta en este equipo los modelos de abajo, sin internet ni Ollama. Usa la gráfica (Vulkan) si la hay.".to_string(),
-        },
+        llama_runtime_entry(LlamaBackend::Vulkan),
+        llama_runtime_entry(LlamaBackend::Cuda),
+        llama_runtime_entry(LlamaBackend::Cpu),
         ModelCatalogEntry {
             id: WHISPER_RUNTIME_ID.to_string(),
             name: "Aceleración NVIDIA (CUDA) para Whisper".to_string(),
@@ -395,23 +383,113 @@ fn llm_entry(
     }
 }
 
-/// llama.cpp release pinned by build number; the Vulkan build runs on NVIDIA, AMD
-/// and Intel GPUs and falls back to CPU automatically.
-pub const LLAMA_RUNTIME_ID: &str = "llama-runtime";
+/// llama.cpp release pinned by build number.
 const LLAMA_BUILD: &str = "b13171";
 
-fn llama_runtime_url() -> String {
-    format!(
-        "https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/llama-{LLAMA_BUILD}-bin-win-vulkan-x64.zip"
-    )
+/// Builds of llama-server for Windows. Vulkan runs on NVIDIA, AMD and Intel GPUs;
+/// CUDA only on NVIDIA but is faster there; CPU needs no GPU driver at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlamaBackend {
+    Vulkan,
+    Cuda,
+    Cpu,
 }
 
-fn llama_runtime_size() -> u64 {
-    39_010_051
+impl LlamaBackend {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Vulkan => "llama-runtime",
+            Self::Cuda => "llama-runtime-cuda",
+            Self::Cpu => "llama-runtime-cpu",
+        }
+    }
+
+    /// Release asset and its size and SHA-256 (taken from the GitHub release metadata).
+    /// The CUDA build also needs the CUDA runtime DLLs of the same release, which are
+    /// installed next to it (see `cuda_runtime_asset`).
+    fn asset(self) -> (&'static str, u64, &'static str) {
+        match self {
+            Self::Vulkan => (
+                "vulkan-x64",
+                39_010_051,
+                "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd",
+            ),
+            Self::Cuda => (
+                "cuda-12.4-x64",
+                377_856_069,
+                "eeb76673d161f9711eccc069628d922ed2e21447f9204908a8b51c48bf07207b",
+            ),
+            Self::Cpu => (
+                "cpu-x64",
+                25_741_203,
+                "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef",
+            ),
+        }
+    }
+
+    /// Each build lives in its own folder so several can be installed at once.
+    /// Vulkan keeps the original folder name used by earlier versions.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Vulkan => "llama.cpp",
+            Self::Cuda => "llama.cpp-cuda",
+            Self::Cpu => "llama.cpp-cpu",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Cuda, Self::Vulkan, Self::Cpu]
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::all().into_iter().find(|b| b.id() == id)
+    }
+
+    pub fn url(self) -> String {
+        let (suffix, _, _) = self.asset();
+        format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/llama-{LLAMA_BUILD}-bin-win-{suffix}.zip")
+    }
 }
 
-fn llama_runtime_sha() -> &'static str {
-    "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd"
+/// CUDA runtime DLLs (cudart, cublas) that the CUDA llama.cpp build needs.
+pub const LLAMA_CUDART_ID: &str = "llama-cudart-cuda";
+pub fn cuda_runtime_url() -> String {
+    format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}/cudart-llama-bin-win-cuda-12.4-x64.zip")
+}
+pub const CUDA_RUNTIME_SHA256: &str = "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6";
+pub const CUDA_RUNTIME_SIZE: u64 = 391_443_627;
+
+fn llama_runtime_entry(backend: LlamaBackend) -> ModelCatalogEntry {
+    let (_, size, sha) = backend.asset();
+    let (name, description) = match backend {
+        LlamaBackend::Vulkan => (
+            "Motor de IA local · Vulkan (NVIDIA, AMD, Intel)",
+            "Usa la gráfica de cualquier fabricante. Recomendado si no tienes NVIDIA o no sabes cuál usar.",
+        ),
+        LlamaBackend::Cuda => (
+            "Motor de IA local · CUDA (solo NVIDIA)",
+            "Más rápido que Vulkan en tarjetas NVIDIA. Incluye las librerías CUDA (≈770 MB en total). Requiere un driver NVIDIA reciente.",
+        ),
+        LlamaBackend::Cpu => (
+            "Motor de IA local · solo procesador",
+            "Para equipos sin gráfica útil. Lento con modelos grandes, pero no necesita ningún controlador.",
+        ),
+    };
+    ModelCatalogEntry {
+        id: backend.id().to_string(),
+        name: name.to_string(),
+        engine: ModelEngine::LlamaRuntime,
+        filename: backend.dir_name().to_string(),
+        url: backend.url(),
+        size_bytes: size,
+        sha256: Some(sha.to_string()),
+        languages: vec!["multilingual".to_string()],
+        estimated_vram_mb: 0,
+        estimated_ram_mb: 0,
+        spanish_quality: "—".to_string(),
+        relative_speed: "—".to_string(),
+        description: description.to_string(),
+    }
 }
 
 /// whisper.cpp release with the CUDA 12 build of `whisper-server.exe` (NVIDIA GPUs).
@@ -421,7 +499,8 @@ pub const WHISPER_RUNTIME_ID: &str = "whisper-cuda-runtime";
 /// For the installed-check: a runtime folder counts only once its server exe exists.
 pub(crate) fn installed_marker(entry: &ModelCatalogEntry, models_dir: &Path) -> PathBuf {
     if entry.engine == ModelEngine::LlamaRuntime {
-        crate::ai::local_llm::server_exe(models_dir)
+        let backend = LlamaBackend::from_id(&entry.id).unwrap_or(LlamaBackend::Vulkan);
+        crate::ai::local_llm::server_exe_for(models_dir, backend)
     } else if entry.engine == ModelEngine::WhisperRuntime {
         crate::stt::whisper_server::server_exe(models_dir)
     } else {
@@ -451,6 +530,34 @@ pub fn add_hub_model(registry_path: &Path, entry: ModelCatalogEntry) -> Result<(
     registry.save(registry_path)
 }
 
+/// Whether a GPU runtime suits this machine: "optimal" marks the one to download.
+fn runtime_fit(entry: &ModelCatalogEntry, hw: &HardwareReport) -> Option<(ModelCompatibility, String)> {
+    let nvidia = hw.gpus.iter().any(|g| g.supports_cuda);
+    let any_gpu = hw.gpus.iter().any(|g| g.supports_vulkan && (g.is_dedicated || g.shared_memory_mb >= 4_096));
+    let verdict = |ok: bool, good: &str, bad: &str| {
+        if ok {
+            (ModelCompatibility::Optimal, good.to_string())
+        } else {
+            (ModelCompatibility::Limited, bad.to_string())
+        }
+    };
+    match entry.engine {
+        ModelEngine::WhisperRuntime => Some(verdict(
+            nvidia,
+            "Recomendado: tienes una tarjeta NVIDIA.",
+            "No sirve en este equipo: necesita una tarjeta NVIDIA.",
+        )),
+        ModelEngine::LlamaRuntime => Some(match LlamaBackend::from_id(&entry.id)? {
+            LlamaBackend::Cuda => verdict(nvidia, "Recomendado: el más rápido en tu tarjeta NVIDIA.", "No sirve en este equipo: necesita una tarjeta NVIDIA."),
+            LlamaBackend::Vulkan if nvidia => (ModelCompatibility::Compatible, "Funciona en tu NVIDIA, pero el motor CUDA es más rápido.".to_string()),
+            LlamaBackend::Vulkan => verdict(any_gpu, "Recomendado: usa tu tarjeta gráfica.", "Sin gráfica compatible: usaría el procesador."),
+            LlamaBackend::Cpu if any_gpu || nvidia => (ModelCompatibility::Compatible, "Solo si no quieres usar la gráfica.".to_string()),
+            LlamaBackend::Cpu => (ModelCompatibility::Optimal, "Recomendado: este equipo no tiene una gráfica útil para la IA.".to_string()),
+        }),
+        _ => None,
+    }
+}
+
 pub fn list_models(
     models_dir: &Path,
     registry_path: &Path,
@@ -475,14 +582,9 @@ pub fn list_models(
             None
         };
 
-        let (compatibility, compatibility_reason) =
-            if matches!(
-                entry.engine,
-                ModelEngine::SileroVad
-                    | ModelEngine::OnnxEmbedding
-                    | ModelEngine::LlamaRuntime
-                    | ModelEngine::WhisperRuntime
-            ) {
+        let (compatibility, compatibility_reason) = if let Some(r) = runtime_fit(&entry, hardware) {
+            r
+        } else if matches!(entry.engine, ModelEngine::SileroVad | ModelEngine::OnnxEmbedding) {
                 (
                     ModelCompatibility::Optimal,
                     "Modelo ONNX ultraligero compatible con cualquier CPU.".to_string(),

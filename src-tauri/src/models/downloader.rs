@@ -422,6 +422,9 @@ pub async fn download_entry_to_dir(
         .map_err(|err| AppError::Model(format!("Fallo descomprimiendo modelo ({err}).")))??;
 
         let _ = std::fs::remove_file(&part_path);
+        if entry.id == crate::models::catalog::LlamaBackend::Cuda.id() {
+            install_cuda_runtime_dlls(&final_path, app, &entry.id).await?;
+        }
         if !ready_marker.exists() {
             return Err(AppError::Model(format!(
                 "El archivo descomprimido no generó la carpeta esperada '{}'.",
@@ -461,6 +464,85 @@ pub async fn download_entry_to_dir(
     );
 
     Ok(final_path)
+}
+
+/// The CUDA build of llama-server ships without the CUDA runtime; the release
+/// publishes those DLLs (cudart, cublas) in a separate zip that goes next to the exe.
+async fn install_cuda_runtime_dlls(runtime_dir: &Path, app: Option<&AppHandle>, model_id: &str) -> Result<(), AppError> {
+    use crate::models::catalog::{cuda_runtime_url, CUDA_RUNTIME_SHA256, CUDA_RUNTIME_SIZE};
+    if runtime_dir.join("cudart64_12.dll").is_file() {
+        return Ok(());
+    }
+    emit_progress(
+        app,
+        DownloadProgressEvent {
+            model_id: model_id.to_string(),
+            status: DownloadState::Downloading,
+            downloaded_bytes: 0,
+            total_bytes: CUDA_RUNTIME_SIZE,
+            speed_bytes_per_sec: 0.0,
+            percent: 0.0,
+            message: Some("Descargando las librerías CUDA…".to_string()),
+        },
+    );
+    let client = reqwest::Client::builder()
+        .user_agent("Transcriptor")
+        .connect_timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|err| AppError::Network(format!("No se pudo inicializar el cliente HTTP ({err}).")))?;
+    let resp = client
+        .get(cuda_runtime_url())
+        .send()
+        .await
+        .map_err(|err| AppError::Network(format!("No se pudieron descargar las librerías CUDA: {err}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::Network(format!(
+            "Error HTTP {} al descargar las librerías CUDA.",
+            resp.status().as_u16()
+        )));
+    }
+    let zip_path = runtime_dir.with_extension("cudart.zip.part");
+    let mut file = std::fs::File::create(&zip_path)?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0_u64;
+    let mut last_emit = Instant::now();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| AppError::Network(format!("Se interrumpió la descarga de las librerías CUDA: {err}")))?;
+        file.write_all(&chunk)?;
+        downloaded += chunk.len() as u64;
+        if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
+            last_emit = Instant::now();
+            emit_progress(
+                app,
+                DownloadProgressEvent {
+                    model_id: model_id.to_string(),
+                    status: DownloadState::Downloading,
+                    downloaded_bytes: downloaded,
+                    total_bytes: CUDA_RUNTIME_SIZE,
+                    speed_bytes_per_sec: 0.0,
+                    percent: calc_percent(downloaded, CUDA_RUNTIME_SIZE),
+                    message: Some("Descargando las librerías CUDA…".to_string()),
+                },
+            );
+        }
+    }
+    file.flush()?;
+    drop(file);
+    let zip_clone = zip_path.clone();
+    let sha = tokio::task::spawn_blocking(move || compute_file_sha256(&zip_clone))
+        .await
+        .map_err(|err| AppError::Model(format!("Fallo verificando SHA256 ({err}).")))??;
+    if !sha.eq_ignore_ascii_case(CUDA_RUNTIME_SHA256) {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(AppError::Model("Las librerías CUDA descargadas no superan la verificación SHA-256.".to_string()));
+    }
+    let dest = runtime_dir.to_path_buf();
+    let zip_clone = zip_path.clone();
+    tokio::task::spawn_blocking(move || crate::ai::local_llm::extract_zip_safe(&zip_clone, &dest))
+        .await
+        .map_err(|err| AppError::Model(format!("Fallo descomprimiendo las librerías CUDA ({err}).")))??;
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(())
 }
 
 async fn ensure_auxiliary_files(

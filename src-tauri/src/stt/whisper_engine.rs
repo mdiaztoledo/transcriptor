@@ -157,14 +157,10 @@ impl SttEngine for WhisperEngine {
         }
 
         // On the GPU the CPU only orchestrates; more threads just add contention.
-        let default_threads = if options.use_gpu {
-            4
-        } else {
-            std::thread::available_parallelism()
-                .map(|n| n.get().min(8) as u32)
-                .unwrap_or(4)
-        };
-        let threads = options.threads.unwrap_or(default_threads).clamp(1, 16) as i32;
+        // On the CPU one thread per physical core is fastest (measured on a 12-core
+        // Ryzen: 12 threads beat 8 by ~20 %, 16/24 threads gain nothing).
+        let default_threads = if options.use_gpu { 4 } else { cpu_threads() };
+        let threads = options.threads.unwrap_or(default_threads).clamp(1, 32) as i32;
         params.set_n_threads(threads);
 
         params.set_print_special(false);
@@ -198,6 +194,16 @@ impl SttEngine for WhisperEngine {
 
         Ok(segments)
     }
+}
+
+/// Physical cores (SMT siblings share the vector units whisper.cpp saturates).
+pub fn cpu_threads() -> u32 {
+    static CORES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let physical = sysinfo::System::new().physical_core_count().unwrap_or(logical / 2);
+        u32::try_from(physical.clamp(2, 32)).unwrap_or(4)
+    })
 }
 
 /// Decodes any WAV file (16/24/32-bit int or 32-bit float, mono or multi-channel) into 16 kHz mono `f32`.
@@ -427,5 +433,41 @@ mod tests {
             "unexpected transcription text for Spanish fixture: '{}'",
             result.full_text
         );
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// CPU timing of a model already downloaded by the app. Run manually:
+    /// `WHISPER_BENCH_MODEL=<path to ggml-*.bin> cargo test --release --lib whisper_cpu_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs WHISPER_BENCH_MODEL"]
+    fn whisper_cpu_bench() {
+        let Ok(model) = std::env::var("WHISPER_BENCH_MODEL") else { return };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let samples = load_wav_as_16k_mono(&fixture).expect("fixture");
+        let mut engine = WhisperEngine::new();
+        engine.load_model(Path::new(&model), false).expect("model");
+        let options = TranscribeOptions { use_gpu: false, ..TranscribeOptions::default() };
+        let _ = engine.transcribe_segment(&samples, 0, &options).expect("warmup");
+        let threads: Vec<u32> = std::env::var("WHISPER_BENCH_THREADS")
+            .ok()
+            .map(|v| v.split(',').filter_map(|t| t.parse().ok()).collect())
+            .unwrap_or_else(|| vec![0]);
+        for (t, preview) in threads.iter().flat_map(|t| [(*t, false), (*t, true)]) {
+            let opts = TranscribeOptions { preview, threads: (t > 0).then_some(t), ..options.clone() };
+            print!("hilos {t:>2} ");
+            let t = Instant::now();
+            let segs = engine.transcribe_segment(&samples, 0, &opts).expect("run");
+            println!(
+                "{} {:.2}s audio en {} ms -> {:?}",
+                if preview { "preview" } else { "final  " },
+                samples.len() as f32 / 16_000.0,
+                t.elapsed().as_millis(),
+                segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ")
+            );
+        }
     }
 }

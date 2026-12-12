@@ -1,8 +1,9 @@
 [package]
 name = "transcriptor"
-version = "0.5.1"
+version = "0.6.0"
 description = "Aplicación local de transcripción en tiempo real y análisis con IA para Windows 11"
-authors = ["Transcriptor"]
+authors = ["mdiaztoledo"]
+license = "MIT"
 edition = "2021"
 
 [lib]
