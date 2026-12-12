@@ -186,6 +186,15 @@ struct WriterChunk {
     samples: Vec<f32>,
 }
 
+/// Change of model and/or language while transcription is stopped. Handled only by
+/// the inference thread: capture, VAD and the audio writer never wait for it.
+struct SttReconfigure {
+    /// New engine to load (the current one is unloaded first). `None` keeps it.
+    load: Option<(ModelEngine, PathBuf, bool)>,
+    language: String,
+    reply: Sender<Result<&'static str, String>>,
+}
+
 struct SttJob {
     utterance_id: u64,
     channel: AudioChannel,
@@ -244,6 +253,7 @@ struct ActiveLivePipeline {
     vad_handle: Option<JoinHandle<()>>,
     stt_handle: Option<JoinHandle<()>>,
     audio_writer_handle: Option<JoinHandle<()>>,
+    stt_control: Sender<SttReconfigure>,
 }
 
 /// Coordinates real-time Audio -> VAD -> STT -> UI streaming across isolated OS threads.
@@ -369,6 +379,67 @@ impl LivePipelineManager {
             return Err(AppError::Stt("Esta sesión solo graba audio; no hay transcripción que detener.".to_string()));
         }
         pipeline.transcribe_paused.store(paused, Ordering::Release);
+        Ok(pipeline_to_status(pipeline))
+    }
+
+    /// Resumes a stopped transcription, optionally with another model and/or language.
+    /// Blocks while the model loads (call it off the UI thread); the recording goes on
+    /// meanwhile and the time spent loading is part of the untranscribed gap.
+    pub fn resume_transcription_with(
+        &self,
+        model: Option<(String, ModelEngine, PathBuf, bool)>,
+        language: String,
+    ) -> Result<LiveSessionStatus, AppError> {
+        let control = {
+            let guard = self.active.lock().map_err(|_| {
+                AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
+            })?;
+            let Some(pipeline) = guard.as_ref() else {
+                return Err(AppError::Stt("No hay ninguna transcripción en vivo activa en este momento.".to_string()));
+            };
+            if pipeline.engine_id == "solo-audio" {
+                return Err(AppError::Stt("Esta sesión solo graba audio.".to_string()));
+            }
+            if !pipeline.transcribe_paused.load(Ordering::Acquire) {
+                return Err(AppError::Stt("Para cambiar de modelo o idioma, para antes la transcripción.".to_string()));
+            }
+            pipeline.stt_control.clone()
+        };
+        let model_id = model.as_ref().map(|m| m.0.clone());
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        control
+            .send(SttReconfigure {
+                load: model.map(|(_, kind, path, gpu)| (kind, path, gpu)),
+                language: language.clone(),
+                reply: reply_tx,
+            })
+            .map_err(|_| AppError::Stt("El hilo de transcripción ya no está activo.".to_string()))?;
+        let outcome = reply_rx
+            .recv_timeout(Duration::from_secs(300))
+            .map_err(|_| AppError::Stt("El modelo tardó demasiado en cargar.".to_string()))?;
+
+        let mut guard = self.active.lock().map_err(|_| {
+            AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
+        })?;
+        let Some(pipeline) = guard.as_mut() else {
+            return Err(AppError::Stt("La grabación terminó mientras se cargaba el modelo.".to_string()));
+        };
+        let engine_id = outcome.map_err(|err| {
+            AppError::Stt(format!(
+                "No se pudo cargar ese modelo ({err}). Sigue el anterior; la transcripción continúa parada y el audio se sigue grabando."
+            ))
+        })?;
+        if let Some(id) = model_id {
+            pipeline.model_id = id;
+        }
+        pipeline.engine_id = engine_id.to_string();
+        pipeline.language = language;
+        if let (Some(sid), Some(db)) = (pipeline.session_id.as_deref(), pipeline.db.as_ref()) {
+            if let Ok(db) = db.lock() {
+                let _ = db.set_session_stt(sid, &pipeline.model_id, &pipeline.engine_id, &pipeline.language);
+            }
+        }
+        pipeline.transcribe_paused.store(false, Ordering::Release);
         Ok(pipeline_to_status(pipeline))
     }
 
@@ -711,11 +782,15 @@ fn spawn_pipeline_threads(
         preview: false,
     };
 
+    let (stt_control, control_rx) = crossbeam_channel::unbounded::<SttReconfigure>();
+    let loaded = (model_engine, model_path.clone(), use_gpu);
     let stt_handle = match std::thread::Builder::new()
         .name("stt-inference".to_string())
         .spawn(move || {
             run_stt_inference_thread(
                 job_rx,
+                control_rx,
+                loaded,
                 engine,
                 diarizer,
                 options,
@@ -790,6 +865,7 @@ fn spawn_pipeline_threads(
         vad_handle: Some(vad_handle),
         stt_handle: Some(stt_handle),
         audio_writer_handle,
+        stt_control,
     })
 }
 
@@ -1259,12 +1335,52 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
     }
 }
 
+/// Swaps the model in place. The old model is unloaded *before* the new one is loaded
+/// so two large models never sit in RAM/VRAM at once. If the new one fails to load,
+/// the previous one is loaded back so the session can carry on as before.
+fn reconfigure_engine(
+    engine: &mut Box<dyn SttEngine>,
+    loaded: &mut (ModelEngine, PathBuf, bool),
+    options: &mut TranscribeOptions,
+    cmd: SttReconfigure,
+) {
+    let result = match cmd.load {
+        None => Ok(engine.engine_id()),
+        Some((kind, path, use_gpu)) => {
+            engine.unload_model();
+            *engine = Box::new(NullEngine);
+            match create_engine_for_model(kind, &path, use_gpu) {
+                Ok(new_engine) => {
+                    *engine = new_engine;
+                    *loaded = (kind, path, use_gpu);
+                    options.use_gpu = use_gpu;
+                    Ok(engine.engine_id())
+                }
+                Err(err) => {
+                    warn!(error = %err, "No se pudo cargar el nuevo modelo; se recupera el anterior");
+                    match create_engine_for_model(loaded.0, &loaded.1, loaded.2) {
+                        Ok(previous) => *engine = previous,
+                        Err(err2) => warn!(error = %err2, "Tampoco se pudo recuperar el modelo anterior"),
+                    }
+                    Err(err.to_string())
+                }
+            }
+        }
+    };
+    if result.is_ok() {
+        options.language = cmd.language;
+    }
+    let _ = cmd.reply.send(result);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_stt_inference_thread(
     job_rx: Receiver<SttJob>,
+    control_rx: Receiver<SttReconfigure>,
+    mut loaded: (ModelEngine, PathBuf, bool),
     mut engine: Box<dyn SttEngine>,
     diarizer: Option<SherpaDiarizer>,
-    options: TranscribeOptions,
+    mut options: TranscribeOptions,
     sink: EventSink,
     segments: Arc<Mutex<Vec<LiveFinalEvent>>>,
     latency_sum_ms: Arc<AtomicU64>,
@@ -1283,10 +1399,21 @@ fn run_stt_inference_thread(
     loop {
         // Pull everything already waiting so stale previews can be skipped in bulk.
         if queue.is_empty() {
-            match job_rx.recv() {
-                Ok(job) => queue.push_back(job),
-                Err(_) => break,
+            crossbeam_channel::select! {
+                recv(job_rx) -> msg => match msg {
+                    Ok(job) => queue.push_back(job),
+                    Err(_) => break,
+                },
+                recv(control_rx) -> msg => {
+                    if let Ok(cmd) = msg {
+                        reconfigure_engine(&mut engine, &mut loaded, &mut options, cmd);
+                    }
+                    continue;
+                },
             }
+        }
+        while let Ok(cmd) = control_rx.try_recv() {
+            reconfigure_engine(&mut engine, &mut loaded, &mut options, cmd);
         }
         queue.extend(job_rx.try_iter());
         let Some(job) = queue.pop_front() else {
@@ -1493,6 +1620,34 @@ mod tests {
         let mixed = (0.5 * f32::from(i16::MAX)).round() as i16;
         assert!((i32::from(wav[400]) - i32::from(mixed)).abs() <= 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_model_swap_keeps_language_and_reports_error() {
+        let mut engine: Box<dyn SttEngine> = Box::new(NullEngine);
+        let missing = std::env::temp_dir().join("transcriptor_no_such_model.bin");
+        let mut loaded = (ModelEngine::WhisperCpp, missing.clone(), false);
+        let mut options = TranscribeOptions { language: "es".to_string(), ..TranscribeOptions::default() };
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        reconfigure_engine(
+            &mut engine,
+            &mut loaded,
+            &mut options,
+            SttReconfigure { load: Some((ModelEngine::WhisperCpp, missing, false)), language: "en".to_string(), reply: tx },
+        );
+        assert!(rx.recv().expect("reply").is_err());
+        assert_eq!(options.language, "es", "a failed swap must not change the language");
+    }
+
+    #[test]
+    fn language_only_change_needs_no_reload() {
+        let mut engine: Box<dyn SttEngine> = Box::new(NullEngine);
+        let mut loaded = (ModelEngine::WhisperCpp, PathBuf::new(), false);
+        let mut options = TranscribeOptions::default();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        reconfigure_engine(&mut engine, &mut loaded, &mut options, SttReconfigure { load: None, language: "fr".to_string(), reply: tx });
+        assert_eq!(rx.recv().expect("reply"), Ok("solo-audio"));
+        assert_eq!(options.language, "fr");
     }
 
     #[test]

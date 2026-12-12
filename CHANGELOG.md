@@ -1,5 +1,22 @@
 # Cambios
 
+## 0.5.1
+
+- **Cambiar modelo e idioma sin cortar la grabación**: con la transcripción parada, el modelo y el idioma de Grabar
+  se pueden cambiar; se aplican al pulsar «Reanudar transcripción». El modelo anterior se descarga de memoria antes
+  de cargar el nuevo. Si el nuevo no carga, se recupera el anterior y la transcripción sigue parada. La grabación
+  de audio no se detiene en ningún momento: el cambio ocurre solo en el hilo de transcripción.
+- **Pestaña «Audio» en cada sesión**: nombre del archivo, formato, tamaño, duración, calidad (kbps), muestreo,
+  canales, fecha y ubicación. Permite **convertir el audio de la sesión** (Opus, MP3, FLAC, WAV) con aviso cuando no
+  tiene sentido (por ejemplo, de Opus a WAV no gana calidad) y una recomendación, o **guardar una copia** en otro
+  formato sin tocar la sesión. El archivo sustituido va a la Papelera de Windows.
+- **Importar varios archivos a la vez**: «Importar y transcribir…» (uno tras otro, con progreso) e «Importar solo el
+  audio…» (sesiones sin transcribir, para transcribirlas después).
+- **Mantenimiento de audio** (Biblioteca y Ajustes → Mantenimiento): audios sin optimizar (WAV/FLAC grandes) para
+  convertirlos en lote; archivos huérfanos sin sesión para crear sesiones con ellos o mandarlos a la Papelera de
+  Windows; filtro de grabaciones por tamaño y antigüedad para optimizarlas o quitarles el audio en lote
+  (se conservan transcripción, notas y documentos). La grabación en curso nunca aparece ni se toca.
+
 ## 0.5.0
 
 - **Formato de audio elegible** (Ajustes → General): **Opus 24 kbps por defecto** (≈16 MB cada 90 min, voz muy nítida),

@@ -7,9 +7,11 @@ import {
   getLiveSegments,
   getLiveStatus,
   importAndTranscribeMedia,
+  importAudioOnly,
   setLiveMicMuted,
   setLivePaused,
   setLiveTranscriptionPaused,
+  resumeLiveTranscription,
   startLiveTranscription,
   stopLiveTranscription,
 } from "../lib/tauri";
@@ -41,7 +43,11 @@ interface LiveTranscriptStoreState {
   enableDiarization: boolean;
   vadConfig: VadConfig;
   toggling: boolean;
+  /** A new model is being loaded before transcription resumes. */
+  switchingModel: boolean;
   importingMedia: boolean;
+  /** Batch import progress: files done / total, current file name. */
+  importQueue: { done: number; total: number; current: string; failed: string[] } | null;
   importedResult: ImportedTranscriptionResult | null;
   error: string | null;
 
@@ -76,6 +82,17 @@ interface LiveTranscriptStoreState {
     enableDiarization: boolean;
     folderId?: string | null;
   }) => Promise<ImportedTranscriptionResult | null>;
+  /** Imports several files one after another; `transcribe` false stores only the audio. */
+  runBatchImport: (params: {
+    filePaths: string[];
+    transcribe: boolean;
+    modelId: string;
+    language: string;
+    initialPrompt: string | null;
+    useVad: boolean;
+    enableDiarization: boolean;
+    folderId?: string | null;
+  }) => Promise<string[]>;
   clearImportedResult: () => void;
   clearError: () => void;
 }
@@ -112,6 +129,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       segments: [],
       gaps: [],
       lastSummary: null,
+      switchingModel: false,
       selectedModelId: "",
       language: "es",
       initialPrompt: "",
@@ -123,6 +141,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       vadConfig: DEFAULT_VAD,
       toggling: false,
       importingMedia: false,
+      importQueue: null,
       importedResult: null,
       error: null,
 
@@ -258,8 +277,16 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
 
       toggleTranscription: async () => {
         const next = !get().status.transcriptionPaused;
+        const { selectedModelId, language, status: before } = get();
+        const changes = !next && (selectedModelId !== before.modelId || language !== before.language);
         try {
-          const status = await setLiveTranscriptionPaused(next);
+          if (changes) set({ switchingModel: true, error: null });
+          // Resuming goes through the backend that swaps model/language (old model is
+          // unloaded first); the recording keeps running the whole time.
+          const status = next
+            ? await setLiveTranscriptionPaused(true)
+            : await resumeLiveTranscription({ modelId: selectedModelId, language });
+          set({ switchingModel: false });
           const gaps = [...get().gaps];
           if (next) {
             gaps.push({ fromMs: status.elapsedMs, toMs: null });
@@ -268,7 +295,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
           }
           set({ status, gaps, partials: next ? {} : get().partials });
         } catch (err) {
-          set({ error: formatTauriError(err) });
+          set({ switchingModel: false, error: formatTauriError(err) });
         }
       },
 
@@ -303,6 +330,34 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
           set({ importingMedia: false, error: formatTauriError(err) });
           return null;
         }
+      },
+
+      runBatchImport: async (params) => {
+        const total = params.filePaths.length;
+        const created: string[] = [];
+        const failed: string[] = [];
+        set({ importingMedia: true, error: null, importedResult: null });
+        for (const [i, filePath] of params.filePaths.entries()) {
+          const name = filePath.split(/[\\/]/).pop() ?? filePath;
+          set({ importQueue: { done: i, total, current: name, failed: [...failed] } });
+          try {
+            if (params.transcribe) {
+              const r = await importAndTranscribeMedia({ ...params, filePath, saveToLibrary: true });
+              if (r.sessionId) created.push(r.sessionId);
+            } else {
+              const s = await importAudioOnly(filePath, params.folderId, params.language);
+              created.push(s.id);
+            }
+          } catch (err) {
+            failed.push(`${name}: ${formatTauriError(err)}`);
+          }
+        }
+        set({
+          importingMedia: false,
+          importQueue: null,
+          error: failed.length ? `No se pudieron importar ${failed.length} de ${total} archivos:\n${failed.join("\n")}` : null,
+        });
+        return created;
       },
 
       clearImportedResult: () => set({ importedResult: null }),

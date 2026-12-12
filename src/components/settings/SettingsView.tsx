@@ -39,6 +39,7 @@ import type {
   StorageLocations,
 } from "../../types";
 import { HardwareDiagnosticsView } from "../models/HardwareDiagnosticsView";
+import { AudioMaintenanceDialog } from "../library/AudioMaintenanceDialog";
 import { Banner, Spinner, StoreMessages, TabBar, ViewHeader } from "../ui/primitives";
 
 const DEFAULT_FORM: SaveAppSettingsInput = {
@@ -495,6 +496,7 @@ function StorageTab({
 
 function MaintenanceTab({ form, setForm, onMessage }: { form: SaveAppSettingsInput; setForm: (f: SaveAppSettingsInput) => void; onMessage: (n: string | null, e: string | null) => void }) {
   const [report, setReport] = useState<MaintenanceReport | null>(null);
+  const [audioMaintenance, setAudioMaintenance] = useState(false);
   const [running, setRunning] = useState(false);
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const setCollection = useLibraryStore((s) => s.setCollection);
@@ -551,6 +553,15 @@ function MaintenanceTab({ form, setForm, onMessage }: { form: SaveAppSettingsInp
             Revisar ahora
           </button>
         </Row>
+        <Row
+          title="Mantenimiento de audio"
+          description="Busca grabaciones sin optimizar (WAV antiguos), archivos huérfanos sin sesión y audios grandes o antiguos para convertirlos o borrarlos en lote."
+        >
+          <button type="button" className="btn" onClick={() => setAudioMaintenance(true)}>
+            <HardDrive className="h-3.5 w-3.5" /> Revisar la carpeta de audio
+          </button>
+        </Row>
+        {audioMaintenance && <AudioMaintenanceDialog onClose={() => setAudioMaintenance(false)} />}
         <Row title="Vaciar la papelera automáticamente" description="Las sesiones borradas se eliminan del todo pasado este tiempo.">
           <div className="flex items-center gap-2">
             <input

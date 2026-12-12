@@ -254,6 +254,29 @@ pub fn set_live_transcription_paused(
     state.live_pipeline.set_transcription_paused(paused)
 }
 
+/// Resumes a stopped live transcription, optionally with another model or language.
+/// The old model is unloaded before the new one loads; recording is never touched.
+#[tauri::command]
+pub async fn resume_live_transcription(
+    state: State<'_, AppState>,
+    model_id: Option<String>,
+    language: Option<String>,
+) -> Result<LiveSessionStatus, AppError> {
+    let current = state.live_pipeline.status();
+    let language = language.filter(|l| !l.trim().is_empty()).unwrap_or(current.language.clone());
+    let model = match model_id.filter(|m| !m.is_empty() && Some(m) != current.model_id.as_ref()) {
+        Some(id) => {
+            let (path, engine) = resolve_model_with_engine(&id, &state.models_dir, &state.registry_path)?;
+            Some((id, engine, path, should_use_gpu(&state)?))
+        }
+        None => None,
+    };
+    let pipeline = Arc::clone(&state.live_pipeline);
+    tokio::task::spawn_blocking(move || pipeline.resume_transcription_with(model, language))
+        .await
+        .map_err(|err| AppError::Stt(format!("No se pudo reanudar la transcripción ({err}).")))?
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GapTranscriptionResult {
@@ -412,6 +435,59 @@ pub fn get_live_status(state: State<'_, AppState>) -> LiveSessionStatus {
 #[tauri::command]
 pub fn get_live_segments(state: State<'_, AppState>) -> Vec<LiveFinalEvent> {
     state.live_pipeline.recent_segments()
+}
+
+/// Imports a recording made elsewhere as an untranscribed session ("Archivo"):
+/// the audio is stored in the format chosen in Settings and can be transcribed later.
+#[tauri::command]
+pub async fn import_audio_only(
+    state: State<'_, AppState>,
+    file_path: String,
+    folder_id: Option<String>,
+    language: Option<String>,
+) -> Result<crate::db::sessions::SessionSummaryRecord, AppError> {
+    let media_path = PathBuf::from(file_path.trim());
+    let (format, kbps) = audio_format_setting(&state);
+    let audio_dir = state.audio_dir.clone();
+    let db_arc = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let (samples, duration_ms) = crate::audio::codec::decode_audio_file(&media_path)?;
+        if samples.is_empty() {
+            return Err(AppError::Audio("El archivo no contiene audio.".to_string()));
+        }
+        let out = AudioOutput::new(&audio_dir, &uuid::Uuid::new_v4().to_string(), format, kbps);
+        let mut sink = crate::audio::codec::AudioSink::create(&out.live_path(), out.live_format(), out.bitrate_kbps)?;
+        for block in samples.chunks(crate::audio::TARGET_SAMPLE_RATE as usize) {
+            sink.write(block)?;
+        }
+        sink.finish()?;
+        out.finalize()?;
+        let saved = out.path.to_string_lossy().into_owned();
+        let title = media_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Archivo importado")
+            .to_string();
+        let db = db_arc
+            .lock()
+            .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+        let session = db.create_session(&CreateSessionInput {
+            title,
+            capture_mode: "imported".to_string(),
+            source_app: media_path.file_name().and_then(|s| s.to_str()).map(ToString::to_string),
+            stt_model: String::new(),
+            stt_engine: "solo-audio".to_string(),
+            language: language.unwrap_or_else(|| "es".to_string()),
+            audio_path: Some(saved.clone()),
+            folder_id,
+        })?;
+        db.finish_session(&session.id, duration_ms, Some(saved))?;
+        db.get_session_summary(&session.id)
+    })
+    .await
+    .map_err(|err| AppError::Audio(format!("No se pudo importar el archivo ({err}).")))?
 }
 
 #[allow(clippy::too_many_arguments)]

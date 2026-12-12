@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Archive, Edit3, Folder, FolderPlus, Inbox, Layers, Star, Tag, Trash2, X } from "lucide-react";
+import { Archive, Edit3, Folder, FolderPlus, HardDrive, Inbox, Layers, Star, Tag, Trash2, X } from "lucide-react";
+import { AudioMaintenanceDialog } from "./AudioMaintenanceDialog";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import type { LibraryCollection } from "../../stores/useLibraryStore";
 import type { FolderRecord } from "../../types";
@@ -32,6 +33,7 @@ export function LibraryCollections() {
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null);
   const [newTag, setNewTag] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
 
   /** Drop handlers: folders move sessions, "Archivo"/"Papelera" archive or trash them, tags tag them. */
   const dropProps = (key: string, onDrop: (ids: string[]) => void) => ({
@@ -261,7 +263,17 @@ export function LibraryCollections() {
       <div className="mt-auto space-y-0.5 border-t border-zinc-200 pt-2 dark:border-zinc-800">
         {item({ kind: "archived" }, "Archivo", Archive, undefined, (ids) => void batch("archive", ids))}
         {item({ kind: "trash" }, "Papelera", Trash2, undefined, (ids) => void batch("trash", ids))}
+        <button
+          type="button"
+          onClick={() => setMaintenanceOpen(true)}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          title="Buscar audios sin optimizar, archivos huérfanos y grabaciones grandes o antiguas"
+        >
+          <HardDrive className="h-4 w-4 shrink-0 text-zinc-400" />
+          Mantenimiento de audio
+        </button>
       </div>
+      {maintenanceOpen && <AudioMaintenanceDialog onClose={() => setMaintenanceOpen(false)} />}
     </div>
   );
 }

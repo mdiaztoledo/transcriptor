@@ -16,6 +16,7 @@ import {
   Copy,
   Download,
   Edit3,
+  FileAudio,
   FileText,
   Merge,
   Scissors,
@@ -32,6 +33,7 @@ import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import type { ExportFormat, ExportOptions, NoteRecord, SegmentRecord, SessionSummaryRecord, TagRecord } from "../../types";
 import { AudioPlayerBar } from "../transcript/AudioPlayerBar";
+import { SessionAudioPanel } from "./SessionAudioPanel";
 import { Banner, EmptyState, Field, Spinner, TabBar } from "../ui/primitives";
 import { FindInPane } from "../ui/FindInPane";
 import { speakerTone } from "../recorder/LiveTranscriptPane";
@@ -662,7 +664,7 @@ export function SessionDetailPane() {
   } = useLibraryStore();
   const setActiveSection = useAppStore((s) => s.setActiveSection);
 
-  const [tab, setTab] = useState<"transcript" | "notes">("transcript");
+  const [tab, setTab] = useState<"transcript" | "notes" | "audio">("transcript");
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -951,6 +953,7 @@ export function SessionDetailPane() {
             tabs={[
               { value: "transcript", label: "Transcripción", icon: FileText, badge: segments.length },
               { value: "notes", label: "Notas", icon: StickyNote, badge: notes.length },
+              ...(session.audioPath ? [{ value: "audio" as const, label: "Audio", icon: FileAudio }] : []),
             ]}
           />
           {tab === "transcript" && segments.length > 0 && (
@@ -1118,7 +1121,9 @@ export function SessionDetailPane() {
         onWheel={() => setFollow(false)}
         onMouseDown={() => setFollow(false)}
       >
-        {tab === "notes" ? (
+        {tab === "audio" ? (
+          <SessionAudioPanel session={session} />
+        ) : tab === "notes" ? (
           <NotesPanel sessionId={session.id} notes={notes} playbackMs={playbackMs} onSeek={handleSeek} />
         ) : segments.length === 0 && gaps.length === 0 ? (
           <EmptyState icon={FileText} title="Sin texto">

@@ -8,6 +8,9 @@ use crate::db::sessions::{GapRecord, MaintenanceReport, NewSegmentInput};
 use crate::db::Database;
 use crate::error::AppError;
 
+/// (id, title, audio path, duration ms, in trash).
+pub type SessionAudioRow = (String, String, String, u64, bool);
+
 impl Database {
     // --- Transcription gaps ---
 
@@ -346,12 +349,40 @@ impl Database {
             .flatten())
     }
 
+/// Records which model and language a session was (last) transcribed with.
+    pub fn set_session_stt(&self, session_id: &str, model: &str, engine: &str, language: &str) -> Result<(), AppError> {
+        self.conn().execute(
+            "UPDATE sessions SET stt_model = ?1, stt_engine = ?2, language = ?3, updated_at = ?4 WHERE id = ?5",
+            params![model, engine, language, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_audio_path(&self, session_id: &str, path: &str) -> Result<(), AppError> {
         self.conn().execute(
             "UPDATE sessions SET audio_path = ?1, updated_at = ?2 WHERE id = ?3",
             params![path, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
+    }
+
+    /// (id, title, audio path, duration ms, in trash) of every session with audio.
+    pub fn all_session_audio(&self) -> Result<Vec<SessionAudioRow>, AppError> {
+        let mut stmt = self
+            .conn()
+            .prepare("SELECT id, title, audio_path, duration_ms, deleted_at IS NOT NULL FROM sessions WHERE audio_path IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    u64::try_from(r.get::<_, i64>(3)?.max(0)).unwrap_or(0),
+                    r.get::<_, bool>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// (id, audio path) of every session that has audio, optionally limited to `ids`.

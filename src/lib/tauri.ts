@@ -204,6 +204,80 @@ export async function setLiveTranscriptionPaused(paused: boolean): Promise<LiveS
   return invoke<LiveSessionStatus>("set_live_transcription_paused", { paused });
 }
 
+/** Resumes a stopped transcription, optionally with another model or language. */
+export async function resumeLiveTranscription(params: { modelId?: string | null; language?: string | null }): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("resume_live_transcription", {
+    modelId: params.modelId ?? null,
+    language: params.language ?? null,
+  });
+}
+
+export interface AudioFileInfo {
+  path: string;
+  fileName: string;
+  format: string;
+  formatLabel: string;
+  lossless: boolean;
+  sizeBytes: number;
+  durationMs: number;
+  sampleRate: number;
+  channels: number;
+  bitrateKbps: number;
+  modifiedAt: string | null;
+}
+
+export interface ConversionAdvice {
+  /** "ok" | "warn" | "same" */
+  level: string;
+  message: string;
+  estimatedBytes: number;
+}
+
+export interface AudioFolderEntry {
+  path: string;
+  fileName: string;
+  format: string;
+  sizeBytes: number;
+  modifiedAt: string | null;
+  sessionId: string | null;
+  sessionTitle: string | null;
+}
+
+export interface AudioFolderReport {
+  audioDir: string;
+  totalFiles: number;
+  totalBytes: number;
+  unoptimised: AudioFolderEntry[];
+  unoptimisedBytes: number;
+  orphans: AudioFolderEntry[];
+  orphanBytes: number;
+  missingFiles: number;
+  all: AudioFolderEntry[];
+}
+
+export interface FileBatchResult {
+  done: number;
+  failed: number;
+  bytes: number;
+}
+
+export const getSessionAudioInfo = (sessionId: string) =>
+  invoke<AudioFileInfo | null>("get_session_audio_info", { sessionId });
+export const getConversionAdvice = (sessionId: string, format: string, bitrateKbps?: number | null) =>
+  invoke<ConversionAdvice>("get_conversion_advice", { sessionId, format, bitrateKbps: bitrateKbps ?? null });
+export const convertSessionAudio = (sessionId: string, format: string, bitrateKbps?: number | null) =>
+  invoke<AudioFileInfo>("convert_session_audio", { sessionId, format, bitrateKbps: bitrateKbps ?? null });
+export const exportSessionAudio = (sessionId: string, destPath: string, format?: string | null, bitrateKbps?: number | null) =>
+  invoke<string>("export_session_audio", { sessionId, destPath, format: format ?? null, bitrateKbps: bitrateKbps ?? null });
+export const scanAudioFolder = () => invoke<AudioFolderReport>("scan_audio_folder");
+export const deleteOrphanAudio = (paths: string[]) => invoke<FileBatchResult>("delete_orphan_audio", { paths });
+export const adoptOrphanAudio = (paths: string[], folderId?: string | null) =>
+  invoke<FileBatchResult>("adopt_orphan_audio", { paths, folderId: folderId ?? null });
+export const removeSessionsAudioToTrash = (sessionIds: string[]) =>
+  invoke<FileBatchResult>("remove_sessions_audio_to_trash", { sessionIds });
+export const importAudioOnly = (filePath: string, folderId?: string | null, language?: string | null) =>
+  invoke<SessionSummaryRecord>("import_audio_only", { filePath, folderId: folderId ?? null, language: language ?? null });
+
 export interface GapTranscriptionResult {
   gapsDone: number;
   segmentsAdded: number;

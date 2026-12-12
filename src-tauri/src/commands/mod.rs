@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod audio;
+pub mod audio_files;
 pub mod library;
 pub mod models;
 pub mod rag;

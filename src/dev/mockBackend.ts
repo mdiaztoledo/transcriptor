@@ -18,7 +18,7 @@ const folders = [
 ];
 const mkSession = (id: string, title: string, minAgo: number, dur: number, mode: string, folderId: string | null, fav = false, t: typeof tags = []) => ({
   id, title, startedAt: iso(minAgo), endedAt: iso(minAgo - dur / 60000), durationMs: dur, captureMode: mode, sourceApp: null,
-  sttModel: "whisper-large-v3-turbo-q5", sttEngine: "whisper.cpp", language: "es", audioPath: null, folderId, summary: null,
+  sttModel: "whisper-large-v3-turbo-q5", sttEngine: "whisper.cpp", language: "es", audioPath: "C:\\audio\\demo.wav", folderId, summary: null,
   isFavorite: fav, createdAt: iso(minAgo), updatedAt: iso(minAgo), segmentCount: 6, noteCount: 1, tags: t,
   archivedAt: null as string | null, deletedAt: null as string | null,
 });
@@ -84,6 +84,11 @@ const hardware = {
 };
 
 export function installMockBackend() {
+  // The audio player needs convertFileSrc, which mockIPC does not provide.
+  const internals = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> };
+  queueMicrotask(() => {
+    if (internals.__TAURI_INTERNALS__) internals.__TAURI_INTERNALS__.convertFileSrc = (p: string) => `about:blank#${encodeURIComponent(p)}`;
+  });
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     switch (cmd) {
@@ -111,6 +116,31 @@ export function installMockBackend() {
         return { sessionId: "s1", audioPath: null, durationMs: Date.now() - liveStarted, segments: [], avgLatencyMs: 900 };
       case "get_app_settings":
         return { minimizeToTray: true, showGdprNotice: true, audioRetentionPolicy: "keep_forever", audioRetentionDays: 30, customModelsDir: null, hotkeyToggleRecording: "Ctrl+Shift+R", hotkeyTogglePause: "Ctrl+Shift+P", hotkeyToggleMute: "Ctrl+Shift+M", hotkeyQuickBookmark: "Ctrl+Shift+B", hotkeyToggleOverlay: "Ctrl+Shift+O", launchAtLogin: false, startMinimized: false, trashRetentionDays: 30, audioFormat: "opus", audioBitrateKbps: 24, acceleration: "auto", updatedAt: iso(0) };
+      case "resume_live_transcription":
+        live.transcriptionPaused = false;
+        if (a.modelId) live.modelId = a.modelId as never;
+        if (a.language) live.language = a.language as string;
+        return { ...live, elapsedMs: Date.now() - liveStarted };
+      case "get_session_audio_info":
+        return { path: "C:\\Users\\demo\\AppData\\Local\\com.transcriptor.app\\audio\\3f2a9c.wav", fileName: "3f2a9c.wav", format: "wav", formatLabel: "WAV (sin comprimir)", lossless: true, sizeBytes: 172_800_000, durationMs: 5_400_000, sampleRate: 16000, channels: 1, bitrateKbps: 256, modifiedAt: iso(2) };
+      case "get_conversion_advice":
+        return a.format === "wav" ? { level: "same", message: "El audio ya está en ese formato.", estimatedBytes: 0 } : { level: "ok", message: `Tamaño estimado: ${a.format === "opus" ? "16.2" : "32.4"} MB (ahora 172.8 MB).`, estimatedBytes: 16_200_000 };
+      case "convert_session_audio":
+        return { path: "x.opus", fileName: "3f2a9c.opus", format: "opus", formatLabel: "Opus (comprimido, con pérdidas)", lossless: false, sizeBytes: 16_200_000, durationMs: 5_400_000, sampleRate: 16000, channels: 1, bitrateKbps: 24, modifiedAt: iso(0) };
+      case "export_session_audio":
+        return String(a.destPath);
+      case "scan_audio_folder": {
+        const f = (name: string, size: number, sid: string | null, title: string | null, days: number) => ({ path: `C:\\audio\\${name}`, fileName: name, format: name.split(".").pop(), sizeBytes: size, modifiedAt: iso(days), sessionId: sid, sessionTitle: title });
+        const all = [f("a1.wav", 172_800_000, "s1", "Reunión de equipo semanal", 40), f("a2.wav", 96_000_000, "s2", "Entrevista con cliente", 12), f("a3.opus", 16_200_000, "s3", "Daily", 2)];
+        const orphans = [f("c7e1.wav", 54_000_000, null, null, 30), f("9b0d.opus", 4_100_000, null, null, 5)];
+        return { audioDir: "C:\\Users\\demo\\AppData\\Local\\com.transcriptor.app\\audio", totalFiles: 5, totalBytes: 343_100_000, unoptimised: all.slice(0, 2), unoptimisedBytes: 268_800_000, orphans, orphanBytes: 58_100_000, missingFiles: 1, all: [...all, ...orphans] };
+      }
+      case "delete_orphan_audio":
+      case "adopt_orphan_audio":
+      case "remove_sessions_audio_to_trash":
+        return { done: (a.paths as unknown[] | undefined)?.length ?? (a.sessionIds as unknown[] | undefined)?.length ?? 0, failed: 0, bytes: 58_100_000 };
+      case "import_audio_only":
+        return sessions[0];
       case "set_live_transcription_paused":
         live.transcriptionPaused = Boolean(a.paused);
         return { ...live, elapsedMs: Date.now() - liveStarted };

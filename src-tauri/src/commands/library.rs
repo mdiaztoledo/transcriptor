@@ -467,7 +467,10 @@ pub async fn compress_sessions_audio(
                         out.failed += 1;
                         continue;
                     }
-                    let _ = std::fs::remove_file(&src);
+                    // Recycle Bin rather than a hard delete: recoverable if needed.
+                    if trash::delete(&src).is_err() {
+                        let _ = std::fs::remove_file(&src);
+                    }
                     out.converted += 1;
                     out.bytes_before += before;
                     out.bytes_after += after;

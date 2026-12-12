@@ -58,7 +58,11 @@ use crate::commands::settings::{
 use crate::commands::stt::{
     add_live_quick_bookmark, get_live_segments, get_live_status, import_and_transcribe_media,
     retranscribe_session,
-    set_live_mic_muted, set_live_paused, set_live_transcription_paused, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
+    set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
+};
+use crate::commands::audio_files::{
+    adopt_orphan_audio, convert_session_audio, delete_orphan_audio, export_session_audio,
+    get_conversion_advice, get_session_audio_info, remove_sessions_audio_to_trash, scan_audio_folder,
 };
 use crate::commands::system::{get_system_status, refresh_hardware_report, AppState};
 use crate::db::Database;
@@ -255,7 +259,17 @@ pub fn run() {
             stop_live_transcription,
             set_live_paused,
             set_live_transcription_paused,
+            resume_live_transcription,
+            import_audio_only,
             compress_sessions_audio,
+            get_session_audio_info,
+            get_conversion_advice,
+            convert_session_audio,
+            export_session_audio,
+            scan_audio_folder,
+            delete_orphan_audio,
+            adopt_orphan_audio,
+            remove_sessions_audio_to_trash,
             transcribe_pending_gaps,
             set_live_mic_muted,
             add_live_quick_bookmark,

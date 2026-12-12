@@ -114,6 +114,11 @@ export function RecorderView() {
   const { config, sources, status: captureStatus, levels } = audio;
   const isLive = live.status.active;
   const locked = isLive || live.toggling || audio.testingWav;
+  // While transcription is stopped (audio still recording) model and language can be
+  // changed; they apply when transcription resumes.
+  const sttEditable =
+    isLive && live.status.transcriptionPaused && live.status.engineId !== "solo-audio" && !live.switchingModel;
+  const sttLocked = locked && !sttEditable;
   const showMic = config.mode === "dual" || config.mode === "micOnly" || (config.mode === "processLoopback" && config.includeMicWithProcess);
   const showOutput = config.mode === "dual" || config.mode === "systemLoopback";
   const showProcess = config.mode === "processLoopback";
@@ -128,16 +133,19 @@ export function RecorderView() {
   const elapsed = isLive ? (live.status.paused ? live.status.elapsedMs : elapsedTick) : 0;
   const error = audio.error || live.error;
 
-  const importFile = async () => {
+  /** Picks one or more files; each becomes a session (transcribed now or audio only). */
+  const importFiles = async (transcribe: boolean) => {
     const picked = await open({
-      multiple: false,
+      multiple: true,
       directory: false,
-      title: "Elegir archivo de audio o vídeo",
+      title: transcribe ? "Elegir archivos para importar y transcribir" : "Elegir archivos para importar (solo audio)",
       filters: [{ name: "Audio y vídeo", extensions: MEDIA_EXTENSIONS }],
     });
-    if (typeof picked !== "string" || !live.selectedModelId) return;
-    const result = await live.runMediaImport({
-      filePath: picked,
+    const files = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
+    if (files.length === 0 || (transcribe && !live.selectedModelId)) return;
+    const created = await live.runBatchImport({
+      filePaths: files,
+      transcribe,
       modelId: live.selectedModelId,
       language: live.language,
       initialPrompt: live.initialPrompt.trim() || null,
@@ -145,8 +153,9 @@ export function RecorderView() {
       enableDiarization: live.enableDiarization && diarizationReady,
       folderId: live.folderId,
     });
-    if (result?.sessionId) {
-      await selectInLibrary(result.sessionId);
+    await useLibraryStore.getState().refreshList();
+    if (created.length > 0) {
+      await selectInLibrary(created[created.length - 1]);
       setActiveSection("library");
     }
   };
@@ -321,7 +330,7 @@ export function RecorderView() {
             <select
               className="input"
               value={live.selectedModelId}
-              disabled={locked}
+              disabled={sttLocked}
               onChange={(e) => {
                 if (e.target.value === "__configure") openModels("transcription");
                 else live.setSelectedModelId(e.target.value);
@@ -340,7 +349,7 @@ export function RecorderView() {
 
           <div className="grid grid-cols-2 gap-2">
             <Field label="Idioma">
-              <select className="input" value={live.language} disabled={locked} onChange={(e) => live.setLanguage(e.target.value)}>
+              <select className="input" value={live.language} disabled={sttLocked} onChange={(e) => live.setLanguage(e.target.value)}>
                 {LANGUAGE_OPTIONS.map((l) => (
                   <option key={l.code} value={l.code}>
                     {l.label}
@@ -459,15 +468,45 @@ export function RecorderView() {
         </div>
 
         <div className="shrink-0 space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
-          <button
-            type="button"
-            onClick={() => void importFile()}
-            disabled={locked || live.importingMedia || sttModels.length === 0}
-            className="btn w-full"
-          >
-            {live.importingMedia ? <Spinner /> : <FileAudio className="h-3.5 w-3.5" />}
-            {live.importingMedia ? "Transcribiendo archivo…" : "Transcribir un archivo…"}
-          </button>
+          {live.importQueue ? (
+            <div className="space-y-1">
+              <p className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                <Spinner />
+                Importando {live.importQueue.done + 1} de {live.importQueue.total}
+              </p>
+              <p className="truncate text-[11px] text-zinc-500" title={live.importQueue.current}>
+                {live.importQueue.current}
+              </p>
+              <div className="h-1 overflow-hidden rounded bg-zinc-200 dark:bg-zinc-800">
+                <div
+                  className="h-full bg-accent-500 transition-all"
+                  style={{ width: `${(live.importQueue.done / live.importQueue.total) * 100}%` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => void importFiles(true)}
+                disabled={locked || live.importingMedia || sttModels.length === 0}
+                className="btn w-full"
+                title="Uno o varios archivos de audio o vídeo; cada uno se guarda como sesión y se transcribe con el modelo y el idioma elegidos arriba"
+              >
+                <FileAudio className="h-3.5 w-3.5" />
+                Importar y transcribir…
+              </button>
+              <button
+                type="button"
+                onClick={() => void importFiles(false)}
+                disabled={locked || live.importingMedia}
+                className="btn btn-ghost btn-sm w-full"
+                title="Guarda los archivos como sesiones sin transcribir (rápido). Podrás transcribirlos después desde la Biblioteca."
+              >
+                Importar solo el audio…
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
@@ -496,14 +535,19 @@ export function RecorderView() {
                   type="button"
                   className={`btn h-9 ${live.status.transcriptionPaused ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200" : ""}`}
                   onClick={() => void live.toggleTranscription()}
+                  disabled={live.switchingModel}
                   title={
                     live.status.transcriptionPaused
                       ? "Volver a transcribir en directo. El tramo sin transcribir queda marcado y podrás transcribirlo después desde el audio."
                       : "Dejar de transcribir pero seguir grabando el audio. Podrás transcribir lo que falte después."
                   }
                 >
-                  <FileText className="h-3.5 w-3.5" />
-                  {live.status.transcriptionPaused ? "Reanudar transcripción" : "Parar transcripción"}
+                  {live.switchingModel ? <Spinner /> : <FileText className="h-3.5 w-3.5" />}
+                  {live.switchingModel
+                    ? "Cargando modelo…"
+                    : live.status.transcriptionPaused
+                      ? "Reanudar transcripción"
+                      : "Parar transcripción"}
                 </button>
               )}
               {showMic && (
@@ -575,8 +619,10 @@ export function RecorderView() {
         )}
         {isLive && live.status.transcriptionPaused && (
           <Banner tone="info">
-            La transcripción está parada, pero el audio se sigue grabando. En la sesión quedará marcado el tramo sin
-            transcribir y podrás completarlo desde la Biblioteca («Transcribir tramos pendientes»).
+            La transcripción está parada, pero el audio se sigue grabando. Si te equivocaste de modelo o de idioma,
+            cámbialos en el panel de la izquierda antes de pulsar «Reanudar transcripción» (el modelo anterior se
+            descarga de memoria antes de cargar el nuevo). El tramo sin transcribir queda marcado y podrás
+            completarlo desde la Biblioteca («Transcribir tramos pendientes»).
           </Banner>
         )}
         {levels.crossEchoDetected && (
