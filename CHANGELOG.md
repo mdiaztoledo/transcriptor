@@ -1,0 +1,205 @@
+# Cambios
+
+## 0.5.0
+
+- **Formato de audio elegible** (Ajustes → General): **Opus 24 kbps por defecto** (≈16 MB cada 90 min, voz muy nítida),
+  MP3 (32–96 kbps), FLAC sin pérdidas (≈la mitad del WAV) o WAV. Las grabaciones nuevas se guardan ya en el formato
+  elegido; el WAV de 16 kHz ya no se usa salvo que lo pidas. Botón «Convertir ahora» para pasar las grabaciones
+  anteriores (el original se borra solo tras comprobar el nuevo archivo).
+  AAC/M4A no se escribe (no hay codificador integrado), pero sí se puede importar.
+- **Importar audio de cualquier programa**: MP3, M4A/AAC, Opus (OGG y WebM), Vorbis, FLAC, WAV, AIFF, CAF y
+  el audio de vídeos MP4/MOV/MKV/WebM. Se transcribe igual que una sesión guardada.
+- **Parar la transcripción sin parar la grabación**: botón «Parar transcripción» en Grabar. El audio sigue
+  guardándose; el tramo no transcrito queda registrado y la sesión aparece como **Incompleta**, con el hueco
+  visible en la transcripción. «Transcribir tramos pendientes» (Biblioteca) completa los huecos desde el audio.
+- **Aceleración NVIDIA para Whisper**: nuevo descargable «Aceleración NVIDIA (CUDA) para Whisper» en Modelos
+  (build oficial de whisper.cpp con las librerías CUDA incluidas, sin instalar nada más). Ajustes → Aceleración:
+  «Automática» o «Solo procesador». Si el motor CUDA no arranca, se usa la CPU automáticamente.
+- **Whisper más rápido en todos los equipos**: el estado de inferencia se reutiliza en vez de crearse por cada
+  fragmento, flash attention activado, sin contexto entre fragmentos y, en las vistas previas en directo, una
+  ventana de codificación recortada y una sola pasada.
+- Migración de base de datos v7 (ajustes de audio y tabla de tramos no transcritos).
+
+## 0.4.0
+
+- **Eliminada la traducción en tiempo real** (opción en Grabar, subtítulos flotantes y comando `translate_text`).
+  Se mantiene la traducción de sesiones guardadas.
+- **Traducción de sesiones con el formato original**: una línea por fragmento, con su `[HH:MM:SS]` y su hablante.
+  Se traduce por lotes numerados; si el modelo omite una línea, se conserva el original para no descuadrar.
+- **Marcas de tiempo**: los documentos y respuestas siempre se generan con ellas. La casilla «Ver marcas de tiempo»
+  solo las oculta en pantalla (y es el valor por defecto al exportar), sin regenerar nada.
+- **Resumen rápido** (antes «Resumen informal»): breve y sencillo, qué trató la reunión y sus temas principales.
+  Es la primera plantilla.
+- **Búsqueda en documentos**: el buscador de la Biblioteca encuentra también actas, resúmenes y traducciones
+  (índice FTS5 nuevo, migración v6) y abre el documento en el Asistente IA. Nuevo «Buscar en la transcripción» y
+  «Buscar en el documento» con resaltado y saltos entre coincidencias.
+- **Modelos de IA locales actualizados**: Qwen 3.5 0.8B / 2B / 4B / 9B, Gemma 4 E4B / 12B / 26B-A4B, Qwen 3.8 27B y
+  Qwen 4 35B-A3B, todos con SHA-256 verificado. El motor arranca sin «razonamiento» largo para responder antes.
+- **Buscador de Hugging Face**: busca cualquier modelo GGUF, elige el archivo (cuantización) y se descarga y verifica
+  como los del catálogo.
+- **Biblioteca**: casilla para seleccionar o deseleccionar todas (también en Archivo y Papelera) y botón «Vaciar
+  papelera» siempre visible en la Papelera.
+- **Biblioteca ↔ Asistente IA**: ambos muestran siempre la misma sesión al pasar de uno a otro; botón «Ver
+  transcripción» en el asistente.
+- **«Descargar o gestionar modelos…»** en los selectores de modelo de transcripción (Grabar y Volver a transcribir) y
+  de IA, que llevan a la pestaña correspondiente de Modelos.
+- **Transcripción en vivo** igual que la guardada: un fragmento por línea con su propia marca de tiempo.
+- **Origen de audio** abreviado: Reunión, Aplicación, Sistema, Micrófono o Archivo.
+
+
+## 0.3.0
+
+### Transcripciones más limpias
+- **Sin «Interlocutores» en cada frase.** Si no hay diarización, el texto de los demás no lleva etiqueta: se
+  distingue por color y una línea lateral. Solo se etiqueta «Yo» cuando se graban ambos lados. La migración v5
+  limpia las sesiones antiguas (`Interlocutores`, `Archivo`, y `Yo` en dictados).
+- **Exportar con opciones**: cabecera, marcas de tiempo, nombres de hablantes (solo si los hay) y notas, cada una
+  activable. Sin marcas de tiempo, las frases seguidas del mismo hablante se unen en párrafos. Las opciones se
+  recuerdan.
+
+### Biblioteca
+- **Volver a transcribir** una sesión guardada con otro modelo, idioma, vocabulario o diarización. Las notas,
+  etiquetas, carpeta y documentos de IA se conservan.
+- **Solo grabar**: modo de grabación sin transcripción (no carga el modelo). La sesión queda «Sin transcribir» y se
+  transcribe después desde la Biblioteca.
+- **Mostrar el audio en la carpeta** (Explorador con el archivo seleccionado).
+- **Renombrar** la sesión con el lápiz junto al título o con doble clic.
+- **Arrastrar y soltar** sesiones (una o varias) sobre carpetas, «Sin carpeta», una etiqueta, Archivo o Papelera.
+- **Selección múltiple** (casilla, Ctrl+clic, Mayús+clic) y acciones por lotes: mover, archivar, quitar el audio,
+  papelera, restaurar y borrar para siempre.
+- **Archivo y papelera**: borrar ahora manda a la papelera; se vacía sola tras los días configurados.
+- **Borrar solo el audio** de una o varias sesiones.
+- **Sesiones atascadas «en curso»**: se cierran solas al arrancar y hay un botón «Marcar como terminada». El WAV se
+  actualiza cada 10 s, así un cierre inesperado conserva casi toda la grabación.
+- **Etiquetas**: selector propio con sugerencias y «Crear…» (el `datalist` nativo no funcionaba bien en WebView2);
+  los recuentos ya no incluyen sesiones archivadas o borradas.
+- **Desplegables en modo oscuro**: ya no salen blancos (`color-scheme` y fondo explícito).
+- Botón **Asistente IA** en cada sesión que abre el asistente con esa sesión concreta.
+
+### Asistente IA
+- **Resumen informal**: nueva plantilla que cuenta de qué iba la conversación, en tono cercano.
+- **Mis notas** y **Marcas de tiempo**: casillas para incluir las notas en la consulta y para quitar las marcas de
+  tiempo de las respuestas.
+- **Exportar documentos generados** a Markdown, texto o JSON, sin marcas de tiempo por defecto.
+- **Selector de sesión** con búsqueda por nombre y filtros de carpeta y etiqueta.
+- **Traducir una sesión** entera a otro idioma; se guarda como un documento más.
+- La configuración de modelos y conexiones se ha movido a **Modelos → Asistente IA**; el selector de modelo incluye
+  «Añadir o configurar modelos…».
+- Con transcripciones largas se conservan el principio y el final, en lugar de solo el principio.
+
+### IA en este equipo
+- Descarga del **motor llama.cpp** (build b13171, Vulkan con salida a CPU) y de modelos GGUF: Qwen 2.5 1.5B / 3B /
+  7B y Gemma 3 4B, con SHA-256 verificado. «Usar» crea el perfil «IA local»; el servidor se arranca solo en
+  127.0.0.1 al usarlo y se cierra al salir. Botón «Liberar memoria».
+
+### Traducción en tiempo real
+- Opción «Traducir en pantalla» en Grabar: muestra la traducción bajo cada frase (también en los subtítulos
+  flotantes). Se guarda el audio y el texto originales; la traducción no se almacena.
+
+### Ajustes
+- **Iniciar con Windows** y **arrancar minimizado en la bandeja** (ambos desactivados por defecto).
+- **Atajo para los subtítulos flotantes** (Ctrl+Shift+O por defecto).
+- **Cambiar la carpeta de datos y la de modelos**, copiando el contenido o no; se aplica al reiniciar.
+- **Mantenimiento**: resumen de la biblioteca, revisión automática y días de retención de la papelera.
+- Interruptores de Ajustes alineados en una columna fija (antes se desplazaban).
+- Columnas de la lista de modelos con ancho fijo (antes «En tu equipo» se descuadraba en algunas filas).
+
+
+## 0.2.0
+
+### Errores corregidos
+
+- **Biblioteca no listaba sesiones** (`invalid args 'filter' for command 'list_sessions': missing field 'unfiledOnly'`).
+  `SessionFilter` y `SearchFilters` exigían campos booleanos que el frontend no envía. Ahora todos los campos son
+  opcionales en la deserialización (`#[serde(default)]`). Añadido test de regresión.
+- **Sesiones que "desaparecían" al cambiar de filtro o de sesión.** Consecuencia del error anterior y de que el store
+  borraba la selección. Rehecho `useLibraryStore`: una sola colección activa (todas / favoritas / sin carpeta /
+  carpeta) + filtro de etiqueta, la sesión seleccionada se mantiene aunque quede fuera del filtro, y las respuestas
+  fuera de orden se descartan.
+- **Overlay en blanco que no se cerraba ni al salir.** En Windows, crear una ventana WebView2 desde un comando
+  síncrono o desde el menú de la bandeja bloquea el bucle de eventos. El comando `toggle_overlay_window` es ahora
+  `async`, el menú de la bandeja lo crea en otro hilo y hay un comando `hide_overlay_window` para el botón de cerrar.
+- **Proceso huérfano al cerrar.** Con "minimizar a la bandeja" desactivado, cerrar la ventana principal dejaba vivo el
+  proceso porque el overlay intercepta su propio cierre. Ahora se detiene la grabación en curso y se sale con
+  `app.exit(0)`. "Salir" en la bandeja también finaliza la sesión activa antes de salir.
+- **Eventos duplicados.** Cada vista registraba sus propios listeners (`transcript:*`, `ai:stream-*`, …) y, con
+  React StrictMode, la limpieza asíncrona los dejaba sin desregistrar. Ahora hay un único puente de eventos global
+  (`src/lib/eventBridge.ts`) con limpieza segura; la transcripción sigue llegando aunque cambies de vista.
+- **Prueba de conexión IA fallida mostrada en verde.** Ahora se pinta en rojo cuando `ok = false`.
+- **Formulario de conexiones IA vacío al entrar.** Carga el perfil por defecto.
+- **El overlay sobrescribía las preferencias guardadas** de la ventana principal (comparten `localStorage`). La
+  persistencia está desactivada en la ventana flotante.
+
+### Backend (auditoría)
+
+- **Respuestas de IA truncadas a los 120 s.** El timeout HTTP cubría toda la respuesta en streaming; ahora es de
+  inactividad por lectura (`read_timeout`).
+- **Errores dentro del stream** (OpenAI-compatible, OpenRouter, Anthropic) se mostraban como respuesta vacía. Ahora
+  devuelven error visible.
+- **Indexar una sola sesión podía borrar el índice de toda la biblioteca** al cambiar de modelo de embeddings.
+  Ya no reinicia la tabla vectorial desde ese comando.
+- **Re-indexar toda la biblioteca fallaba si la primera sesión estaba vacía** (dimensión no detectada). La dimensión
+  se sondea antes del bucle.
+- **Búsqueda léxica de RAG casi nunca devolvía nada**: exigía todas las palabras de la pregunta. Ahora usa OR sobre
+  términos significativos (sin palabras funcionales).
+- **Cerrar o salir bloqueaba el hilo de la interfaz** mientras se vaciaba la cola de transcripción. Ahora se hace en
+  un hilo de trabajo antes de salir.
+- **Carrera al abrir el overlay con dos clics seguidos** ("label already exists"). Protegido.
+- **Probar el audio o el WAV durante una transcripción la paraba en silencio.** Ahora se rechaza con un mensaje.
+- **Silenciar el micrófono desalineaba las marcas de tiempo** frente al canal de los demás. Ahora se graba silencio.
+- **Pausar no excluía el tiempo pausado** del cronómetro (y por tanto de las notas). Ahora sí.
+- **Importar un modelo local calculaba el SHA-256 en el hilo de la interfaz** (congelaba la app con modelos grandes).
+- **Preferencias guardadas con campos que faltan** podían impedir iniciar la transcripción. Deserialización con
+  valores por defecto y fusión profunda al cargar.
+
+### Audio en vivo
+
+- **Ya no se pierde audio cuando el modelo va lento.** La detección de voz nunca se bloquea esperando a la
+  transcripción (cola sin límite); antes, al llenarse, la captura descartaba fragmentos en silencio. Si aun así se
+  descarta algo (equipo bloqueado), queda registrado en el log.
+- **Aviso en pantalla** cuando hay más de 8 s de conversación pendiente de transcribir.
+- **Los resultados provisionales ya no frenan a los definitivos:** se descartan los que ya están superados y solo se
+  re-transcriben los últimos 8 s de una frase larga.
+- **Marcas de tiempo según el reloj de captura.** Si un canal deja de enviar audio (en el modo «Aplicación», cuando
+  la aplicación está en silencio), el hueco se rellena con silencio en la línea de tiempo y en el WAV. Así tú y los
+  demás quedáis alineados entre vosotros y con el audio.
+- **Pausar cierra la frase en curso**: lo dicho antes y después de la pausa ya no se junta en un mismo fragmento.
+- **WAV de la sesión** mezclado por posición en la línea de tiempo (antes se emparejaban muestras por orden de
+  llegada, lo que desplazaba un canal respecto al otro).
+
+### Pendiente (detectado, no corregido en esta versión)
+
+- Descargas de modelos sin timeout de lectura ni verificación SHA-256 en el catálogo.
+- Resto de comandos síncronos que hacen E/S pesada (listado de modelos, estadísticas de audio).
+- Recuperación vectorial por sesión (`search_chunks_vector_filtered`) puede no encontrar fragmentos de esa sesión en bibliotecas grandes.
+- Ollama: no se envía `num_ctx`, así que el contexto real puede ser menor que el configurado.
+
+### Interfaz
+
+- Rediseño completo, más compacto y orientado a la tarea. Navegación lateral de 4 secciones (Grabar, Biblioteca,
+  Asistente IA, Modelos) + Ajustes; desaparecen las etiquetas de "Fase N" y los textos de hoja de ruta.
+- Cada vista ocupa el alto de la ventana y solo hace scroll el panel que lo necesita: ya no se desplazan cuadros de
+  texto ni la página entera.
+- **Transcripción en vivo**: panel a toda altura, agrupado por turnos de hablante, que sigue el directo de forma
+  automática y deja de hacerlo si subes a leer (botón "Volver al directo"). Texto provisional con cursor.
+- Indicador "Transcribiendo" con cronómetro siempre visible en la barra lateral (RGPD) y punto rojo en "Grabar".
+- **Biblioteca** en tres columnas: colecciones (plegable), lista agrupada por día con búsqueda con espera
+  (debounce) y resaltado, y detalle con reproductor fijo abajo, seguimiento del segmento que suena, edición con
+  doble clic, dividir en la posición del cursor, unir fragmentos, renombrar hablantes y notas en pestaña aparte.
+- **Asistente IA** con pestañas (Una sesión, Toda la biblioteca, Plantillas, Conexiones), documentos y chat lado a
+  lado con scroll independiente.
+- **Modelos** agrupados por función (transcripción, detección de voz, interlocutores, búsqueda) con recomendación
+  según el hardware.
+- **Ajustes** con pestañas; el antiguo "Diagnóstico base" pasa a Ajustes → Sistema.
+- Paleta propia (gris frío tipo Windows 11 + acento verde azulado para "Tú" y violeta para "Los demás"), tipografía
+  Segoe UI Variable y Cascadia para tiempos.
+
+### Nuevas funciones
+
+- Diálogos nativos de Windows (`tauri-plugin-dialog`): "Transcribir un archivo…" y "Exportar → Guardar como…" ya no
+  obligan a pegar rutas a mano.
+- Captura de atajos globales pulsando la combinación.
+- Notas y marcadores rápidos en vivo desde el panel de transcripción (Intro).
+- Barra espaciadora para reproducir/pausar en la Biblioteca.
+- Se recuerdan entre sesiones: tema, modo de captura, modelo, idioma, carpeta, vocabulario y parámetros VAD.
+- Vista previa de la interfaz en navegador con backend simulado (`npm run dev` fuera de Tauri) para iterar el diseño.

@@ -1,0 +1,842 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AiContextOptions,
+  AiProfileRecord,
+  AiStreamDeltaEvent,
+  AiStreamDoneEvent,
+  AiStreamErrorEvent,
+  AppErrorPayload,
+  AppSettingsRecord,
+  AppShortcutEvent,
+  AudioCaptureStatus,
+  AudioDeviceChangeEvent,
+  AudioDevicesSnapshot,
+  AudioLevelsEvent,
+  AudioRetentionReport,
+  BatchResult,
+  CaptureConfig,
+  ConnectionTestResult,
+  DownloadProgressEvent,
+  EmbeddingSettingsRecord,
+  DocumentSearchHit,
+  ExportFormat,
+  ExportOptions,
+  HubFile,
+  HubRepoHit,
+  LocalLlmStatus,
+  MaintenanceReport,
+  RetranscribeProgressEvent,
+  StorageLocations,
+  ExportOutput,
+  FolderRecord,
+  GlobalChatMessageRecord,
+  HardwareReport,
+  ImportedTranscriptionResult,
+  LiveFinalEvent,
+  LivePartialEvent,
+  LiveSessionConfig,
+  LiveSessionStatus,
+  LiveSessionSummary,
+  ModelEngine,
+  ModelStatusItem,
+  NoteRecord,
+  OfflineTranscriptionResult,
+  PromptTemplateRecord,
+  ProviderKind,
+  RagCitation,
+  RagIndexStats,
+  RagReindexProgressEvent,
+  SaveAiProfileInput,
+  SaveAppSettingsInput,
+  SaveEmbeddingSettingsInput,
+  SavePromptTemplateInput,
+  SearchFilters,
+  SearchHit,
+  SegmentRecord,
+  SessionAiState,
+  SessionChatMessageRecord,
+  SessionDetail,
+  SessionFilter,
+  SessionSummaryRecord,
+  SystemStatus,
+  TagRecord,
+  WavTestReport,
+} from "../types";
+
+export function formatTauriError(err: unknown): string {
+  if (typeof err === "string") {
+    return err;
+  }
+  if (err && typeof err === "object") {
+    const payload = err as Partial<AppErrorPayload>;
+    if (typeof payload.message === "string" && payload.message.length > 0) {
+      return payload.message;
+    }
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return "Se produjo un error inesperado al comunicarse con el núcleo nativo.";
+}
+
+export async function getSystemStatus(): Promise<SystemStatus> {
+  return invoke<SystemStatus>("get_system_status");
+}
+
+export async function refreshHardwareReport(): Promise<HardwareReport> {
+  return invoke<HardwareReport>("refresh_hardware_report");
+}
+
+export async function listAudioSources(): Promise<AudioDevicesSnapshot> {
+  return invoke<AudioDevicesSnapshot>("list_audio_sources");
+}
+
+export async function startAudioCapture(
+  config: CaptureConfig
+): Promise<AudioCaptureStatus> {
+  return invoke<AudioCaptureStatus>("start_audio_capture", { config });
+}
+
+export async function stopAudioCapture(): Promise<AudioCaptureStatus> {
+  return invoke<AudioCaptureStatus>("stop_audio_capture");
+}
+
+export async function getAudioStatus(): Promise<AudioCaptureStatus> {
+  return invoke<AudioCaptureStatus>("get_audio_status");
+}
+
+export async function recordAudioTest(
+  config: CaptureConfig,
+  durationSecs = 5
+): Promise<WavTestReport> {
+  return invoke<WavTestReport>("record_audio_test", {
+    config,
+    durationSecs,
+  });
+}
+
+export function onAudioLevels(
+  callback: (event: AudioLevelsEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AudioLevelsEvent>("audio:levels", (ev) => callback(ev.payload));
+}
+
+export function onAudioDeviceEvent(
+  callback: (event: AudioDeviceChangeEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AudioDeviceChangeEvent>("audio:device-event", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+export async function listModelCatalog(): Promise<ModelStatusItem[]> {
+  return invoke<ModelStatusItem[]>("list_model_catalog");
+}
+
+export async function downloadModel(modelId: string): Promise<ModelStatusItem[]> {
+  return invoke<ModelStatusItem[]>("download_model", { modelId });
+}
+
+export async function pauseModelDownload(modelId: string): Promise<void> {
+  return invoke<void>("pause_model_download", { modelId });
+}
+
+export async function cancelModelDownload(modelId: string): Promise<void> {
+  return invoke<void>("cancel_model_download", { modelId });
+}
+
+export async function deleteModel(modelId: string): Promise<ModelStatusItem[]> {
+  return invoke<ModelStatusItem[]>("delete_model", { modelId });
+}
+
+export async function importLocalModel(
+  filePath: string,
+  name: string | null,
+  engine: ModelEngine
+): Promise<ModelStatusItem[]> {
+  return invoke<ModelStatusItem[]>("import_local_model", {
+    filePath,
+    name,
+    engine,
+  });
+}
+
+export async function transcribeWavOffline(params: {
+  wavPath: string;
+  modelId: string;
+  language?: string;
+  initialPrompt?: string | null;
+  useVad?: boolean;
+}): Promise<OfflineTranscriptionResult> {
+  return invoke<OfflineTranscriptionResult>("transcribe_wav_offline", {
+    wavPath: params.wavPath,
+    modelId: params.modelId,
+    language: params.language,
+    initialPrompt: params.initialPrompt,
+    useVad: params.useVad,
+  });
+}
+
+export function onModelDownloadProgress(
+  callback: (event: DownloadProgressEvent) => void
+): Promise<UnlistenFn> {
+  return listen<DownloadProgressEvent>("model:download-progress", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+export async function startLiveTranscription(
+  config: LiveSessionConfig
+): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("start_live_transcription", { config });
+}
+
+export async function stopLiveTranscription(): Promise<LiveSessionSummary> {
+  return invoke<LiveSessionSummary>("stop_live_transcription");
+}
+
+export async function setLivePaused(paused: boolean): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("set_live_paused", { paused });
+}
+
+export async function setLiveTranscriptionPaused(paused: boolean): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("set_live_transcription_paused", { paused });
+}
+
+export interface GapTranscriptionResult {
+  gapsDone: number;
+  segmentsAdded: number;
+  gapsLeft: number;
+}
+
+export async function transcribePendingGaps(params: {
+  sessionId: string;
+  modelId: string;
+  language?: string | null;
+  initialPrompt?: string | null;
+}): Promise<GapTranscriptionResult> {
+  return invoke<GapTranscriptionResult>("transcribe_pending_gaps", {
+    sessionId: params.sessionId,
+    modelId: params.modelId,
+    language: params.language ?? null,
+    initialPrompt: params.initialPrompt ?? null,
+  });
+}
+
+export interface CompressResult {
+  converted: number;
+  skipped: number;
+  failed: number;
+  bytesBefore: number;
+  bytesAfter: number;
+}
+
+export async function compressSessionsAudio(params: {
+  sessionIds?: string[] | null;
+  format?: string | null;
+  bitrateKbps?: number | null;
+}): Promise<CompressResult> {
+  return invoke<CompressResult>("compress_sessions_audio", {
+    sessionIds: params.sessionIds ?? null,
+    format: params.format ?? null,
+    bitrateKbps: params.bitrateKbps ?? null,
+  });
+}
+
+export async function getLiveStatus(): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("get_live_status");
+}
+
+export async function getLiveSegments(): Promise<LiveFinalEvent[]> {
+  return invoke<LiveFinalEvent[]>("get_live_segments");
+}
+
+export async function importAndTranscribeMedia(params: {
+  filePath: string;
+  modelId: string;
+  language?: string;
+  initialPrompt?: string | null;
+  useVad?: boolean;
+  enableDiarization?: boolean;
+  saveToLibrary?: boolean;
+  folderId?: string | null;
+}): Promise<ImportedTranscriptionResult> {
+  return invoke<ImportedTranscriptionResult>("import_and_transcribe_media", {
+    filePath: params.filePath,
+    modelId: params.modelId,
+    language: params.language,
+    initialPrompt: params.initialPrompt,
+    useVad: params.useVad,
+    enableDiarization: params.enableDiarization,
+    saveToLibrary: params.saveToLibrary,
+    folderId: params.folderId,
+  });
+}
+
+export function onTranscriptPartial(
+  callback: (event: LivePartialEvent) => void
+): Promise<UnlistenFn> {
+  return listen<LivePartialEvent>("transcript:partial", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+export function onTranscriptFinal(
+  callback: (event: LiveFinalEvent) => void
+): Promise<UnlistenFn> {
+  return listen<LiveFinalEvent>("transcript:final", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+// --- Library, Notes, FTS5 Search & Export ---
+
+export async function listFolders(): Promise<FolderRecord[]> {
+  return invoke<FolderRecord[]>("list_folders");
+}
+
+export async function createFolder(params: {
+  name: string;
+  parentId?: string | null;
+  color?: string | null;
+  vocabularyPrompt?: string | null;
+}): Promise<FolderRecord> {
+  return invoke<FolderRecord>("create_folder", {
+    name: params.name,
+    parentId: params.parentId ?? null,
+    color: params.color ?? null,
+    vocabularyPrompt: params.vocabularyPrompt ?? null,
+  });
+}
+
+export async function updateFolder(params: {
+  folderId: string;
+  name: string;
+  parentId?: string | null;
+  color?: string | null;
+  vocabularyPrompt?: string | null;
+}): Promise<FolderRecord> {
+  return invoke<FolderRecord>("update_folder", {
+    folderId: params.folderId,
+    name: params.name,
+    parentId: params.parentId ?? null,
+    color: params.color ?? null,
+    vocabularyPrompt: params.vocabularyPrompt ?? null,
+  });
+}
+
+export async function deleteFolder(folderId: string): Promise<void> {
+  return invoke<void>("delete_folder", { folderId });
+}
+
+export async function listTags(): Promise<TagRecord[]> {
+  return invoke<TagRecord[]>("list_tags");
+}
+
+export async function createTag(
+  name: string,
+  color?: string | null
+): Promise<TagRecord> {
+  return invoke<TagRecord>("create_tag", { name, color: color ?? null });
+}
+
+export async function deleteTag(tagId: string): Promise<void> {
+  return invoke<void>("delete_tag", { tagId });
+}
+
+export async function setSessionTags(
+  sessionId: string,
+  tagIds: string[]
+): Promise<TagRecord[]> {
+  return invoke<TagRecord[]>("set_session_tags", { sessionId, tagIds });
+}
+
+export async function listSessions(
+  filter?: SessionFilter
+): Promise<SessionSummaryRecord[]> {
+  return invoke<SessionSummaryRecord[]>("list_sessions", {
+    filter: filter ?? {},
+  });
+}
+
+export async function getSessionDetail(sessionId: string): Promise<SessionDetail> {
+  return invoke<SessionDetail>("get_session_detail", { sessionId });
+}
+
+export async function updateSession(
+  sessionId: string,
+  patch: {
+    title?: string;
+    folderId?: string | null;
+    summary?: string | null;
+    isFavorite?: boolean;
+  }
+): Promise<SessionSummaryRecord> {
+  return invoke<SessionSummaryRecord>("update_session", {
+    sessionId,
+    patch,
+  });
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  return invoke<void>("delete_session", { sessionId });
+}
+
+export async function updateSegment(params: {
+  segmentId: number;
+  text: string;
+  speakerLabel?: string | null;
+}): Promise<SegmentRecord> {
+  return invoke<SegmentRecord>("update_segment", {
+    segmentId: params.segmentId,
+    text: params.text,
+    speakerLabel: params.speakerLabel ?? null,
+  });
+}
+
+export async function deleteSegment(segmentId: number): Promise<void> {
+  return invoke<void>("delete_segment", { segmentId });
+}
+
+export async function renameSpeaker(params: {
+  sessionId: string;
+  oldSpeaker: string;
+  newSpeaker: string;
+}): Promise<number> {
+  return invoke<number>("rename_speaker", params);
+}
+
+export async function mergeSegments(
+  sessionId: string,
+  segmentIds: number[]
+): Promise<SegmentRecord> {
+  return invoke<SegmentRecord>("merge_segments", { sessionId, segmentIds });
+}
+
+export async function splitSegment(
+  segmentId: number,
+  splitCharIndex: number
+): Promise<SegmentRecord[]> {
+  return invoke<SegmentRecord[]>("split_segment", {
+    segmentId,
+    splitCharIndex,
+  });
+}
+
+export async function createNote(params: {
+  sessionId: string;
+  timestampMs: number;
+  content: string;
+}): Promise<NoteRecord> {
+  return invoke<NoteRecord>("create_note", params);
+}
+
+export async function updateNote(
+  noteId: string,
+  content: string
+): Promise<NoteRecord> {
+  return invoke<NoteRecord>("update_note", { noteId, content });
+}
+
+export async function deleteNote(noteId: string): Promise<void> {
+  return invoke<void>("delete_note", { noteId });
+}
+
+export async function searchTranscripts(
+  query: string,
+  filters?: SearchFilters
+): Promise<SearchHit[]> {
+  return invoke<SearchHit[]>("search_transcripts", {
+    query,
+    filters: filters ?? {},
+  });
+}
+
+export async function exportSessionContent(
+  sessionId: string,
+  format: ExportFormat,
+  options?: ExportOptions
+): Promise<ExportOutput> {
+  return invoke<ExportOutput>("export_session_content", { sessionId, format, options: options ?? null });
+}
+
+export async function exportSessionToFile(
+  sessionId: string,
+  format: ExportFormat,
+  outputPath?: string | null,
+  options?: ExportOptions
+): Promise<string> {
+  return invoke<string>("export_session_to_file", {
+    sessionId,
+    format,
+    outputPath: outputPath ?? null,
+    options: options ?? null,
+  });
+}
+
+export async function exportAiOutput(params: {
+  outputId: string;
+  format: ExportFormat;
+  includeTimestamps: boolean;
+  outputPath?: string | null;
+}): Promise<ExportOutput> {
+  return invoke<ExportOutput>("export_ai_output", {
+    outputId: params.outputId,
+    format: params.format,
+    includeTimestamps: params.includeTimestamps,
+    outputPath: params.outputPath ?? null,
+  });
+}
+
+// --- Session lifecycle & maintenance ---
+
+export const trashSessions = (sessionIds: string[]) => invoke<BatchResult>("trash_sessions", { sessionIds });
+export const restoreSessions = (sessionIds: string[]) => invoke<BatchResult>("restore_sessions", { sessionIds });
+export const archiveSessions = (sessionIds: string[], archived: boolean) =>
+  invoke<BatchResult>("archive_sessions", { sessionIds, archived });
+export const deleteSessionsPermanently = (sessionIds: string[]) =>
+  invoke<BatchResult>("delete_sessions_permanently", { sessionIds });
+export const emptyTrash = () => invoke<BatchResult>("empty_trash");
+export const deleteSessionsAudio = (sessionIds: string[]) =>
+  invoke<BatchResult>("delete_sessions_audio", { sessionIds });
+export const moveSessionsToFolder = (sessionIds: string[], folderId: string | null) =>
+  invoke<BatchResult>("move_sessions_to_folder", { sessionIds, folderId });
+export const tagSessions = (sessionIds: string[], tagId: string) =>
+  invoke<BatchResult>("tag_sessions", { sessionIds, tagId });
+export const finalizeStuckSession = (sessionId: string) => invoke<void>("finalize_stuck_session", { sessionId });
+export const getMaintenanceReport = () => invoke<MaintenanceReport>("get_maintenance_report");
+export const runLibraryMaintenance = () => invoke<BatchResult>("run_library_maintenance");
+export const revealSessionAudio = (sessionId: string | null) =>
+  invoke<void>("reveal_session_audio", { sessionId });
+
+export async function retranscribeSession(params: {
+  sessionId: string;
+  modelId: string;
+  language?: string | null;
+  initialPrompt?: string | null;
+  enableDiarization?: boolean;
+}): Promise<SessionDetail> {
+  return invoke<SessionDetail>("retranscribe_session", {
+    sessionId: params.sessionId,
+    modelId: params.modelId,
+    language: params.language ?? null,
+    initialPrompt: params.initialPrompt ?? null,
+    enableDiarization: params.enableDiarization ?? false,
+  });
+}
+
+export function onRetranscribeProgress(
+  callback: (event: RetranscribeProgressEvent) => void
+): Promise<UnlistenFn> {
+  return listen<RetranscribeProgressEvent>("session:retranscribe-progress", (ev) => callback(ev.payload));
+}
+
+// --- Local LLM & translation ---
+
+export const getLocalLlmStatus = () => invoke<LocalLlmStatus>("get_local_llm_status");
+export const stopLocalLlm = () => invoke<void>("stop_local_llm");
+export const selectLocalLlmModel = (modelId: string, makeDefault?: boolean) =>
+  invoke<AiProfileRecord>("use_local_llm_model", { modelId, makeDefault: makeDefault ?? null });
+
+export async function translateSession(params: {
+  requestId: string;
+  sessionId: string;
+  profileId: string;
+  targetLanguage: string;
+}): Promise<void> {
+  return invoke<void>("translate_session", {
+    requestId: params.requestId,
+    sessionId: params.sessionId,
+    profileId: params.profileId,
+    targetLanguage: params.targetLanguage,
+  });
+}
+
+export const searchDocuments = (query: string, filters?: SearchFilters) =>
+  invoke<DocumentSearchHit[]>("search_documents", { query, filters: filters ?? {} });
+
+export const searchHubModels = (query: string) => invoke<HubRepoHit[]>("search_hub_models", { query });
+export const listHubFiles = (repoId: string) => invoke<HubFile[]>("list_hub_files", { repoId });
+export const addHubModel = (repoId: string, file: HubFile) =>
+  invoke<ModelStatusItem[]>("add_hub_model", {
+    repoId,
+    file: file.path,
+    sizeBytes: file.sizeBytes,
+    sha256: file.sha256,
+  });
+
+// --- Storage locations ---
+
+export const getStorageLocations = () => invoke<StorageLocations>("get_storage_locations");
+export const changeStorageLocation = (kind: "data" | "models", newDir: string | null, copyExisting: boolean) =>
+  invoke<StorageLocations>("change_storage_location", { kind, newDir, copyExisting });
+export const restartApp = () => invoke<void>("restart_app");
+
+// --- AI Engine, Profiles, Templates & Streaming Chat ---
+
+export async function listAiProfiles(): Promise<AiProfileRecord[]> {
+  return invoke<AiProfileRecord[]>("list_ai_profiles");
+}
+
+export async function saveAiProfile(params: {
+  input: SaveAiProfileInput;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+}): Promise<AiProfileRecord> {
+  return invoke<AiProfileRecord>("save_ai_profile", {
+    input: params.input,
+    apiKey: params.apiKey ?? null,
+    clearApiKey: params.clearApiKey ?? false,
+  });
+}
+
+export async function deleteAiProfile(profileId: string): Promise<void> {
+  return invoke<void>("delete_ai_profile", { profileId });
+}
+
+export async function testAiProfileConnection(params: {
+  profileId?: string | null;
+  providerKind: ProviderKind;
+  baseUrl: string;
+  apiKey?: string | null;
+  timeoutSecs?: number;
+}): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>("test_ai_profile_connection", {
+    profileId: params.profileId ?? null,
+    providerKind: params.providerKind,
+    baseUrl: params.baseUrl,
+    apiKey: params.apiKey ?? null,
+    timeoutSecs: params.timeoutSecs ?? 30,
+  });
+}
+
+export async function listPromptTemplates(): Promise<PromptTemplateRecord[]> {
+  return invoke<PromptTemplateRecord[]>("list_prompt_templates");
+}
+
+export async function savePromptTemplate(
+  input: SavePromptTemplateInput
+): Promise<PromptTemplateRecord> {
+  return invoke<PromptTemplateRecord>("save_prompt_template", { input });
+}
+
+export async function deletePromptTemplate(templateId: string): Promise<void> {
+  return invoke<void>("delete_prompt_template", { templateId });
+}
+
+export async function resetBuiltinTemplates(): Promise<PromptTemplateRecord[]> {
+  return invoke<PromptTemplateRecord[]>("reset_builtin_templates");
+}
+
+export async function getSessionAiState(
+  sessionId: string,
+  profileId?: string | null
+): Promise<SessionAiState> {
+  return invoke<SessionAiState>("get_session_ai_state", {
+    sessionId,
+    profileId: profileId ?? null,
+  });
+}
+
+export async function streamSessionChat(params: {
+  requestId: string;
+  sessionId: string;
+  profileId: string;
+  userMessage: string;
+  options?: AiContextOptions;
+}): Promise<SessionChatMessageRecord> {
+  return invoke<SessionChatMessageRecord>("stream_session_chat", {
+    requestId: params.requestId,
+    sessionId: params.sessionId,
+    profileId: params.profileId,
+    userMessage: params.userMessage,
+    options: params.options ?? null,
+  });
+}
+
+export async function runPromptTemplate(params: {
+  requestId: string;
+  sessionId: string;
+  templateId: string;
+  profileId?: string | null;
+  options?: AiContextOptions;
+}): Promise<void> {
+  return invoke<void>("run_prompt_template", {
+    requestId: params.requestId,
+    sessionId: params.sessionId,
+    templateId: params.templateId,
+    profileId: params.profileId ?? null,
+    options: params.options ?? null,
+  });
+}
+
+export async function cancelAiStream(requestId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_ai_stream", { requestId });
+}
+
+export async function deleteSessionAiOutput(outputId: string): Promise<void> {
+  return invoke<void>("delete_session_ai_output", { outputId });
+}
+
+export async function clearSessionChat(sessionId: string): Promise<void> {
+  return invoke<void>("clear_session_chat", { sessionId });
+}
+
+export function onAiStreamDelta(
+  callback: (event: AiStreamDeltaEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AiStreamDeltaEvent>("ai:stream-delta", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+export function onAiStreamDone(
+  callback: (event: AiStreamDoneEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AiStreamDoneEvent>("ai:stream-done", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+export function onAiStreamError(
+  callback: (event: AiStreamErrorEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AiStreamErrorEvent>("ai:stream-error", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+// --- Multi-Session Hybrid RAG & Embeddings ---
+
+export async function getEmbeddingSettings(): Promise<EmbeddingSettingsRecord> {
+  return invoke<EmbeddingSettingsRecord>("get_embedding_settings");
+}
+
+export async function saveEmbeddingSettings(params: {
+  input: SaveEmbeddingSettingsInput;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+}): Promise<EmbeddingSettingsRecord> {
+  return invoke<EmbeddingSettingsRecord>("save_embedding_settings", {
+    input: params.input,
+    apiKey: params.apiKey ?? null,
+    clearApiKey: params.clearApiKey ?? false,
+  });
+}
+
+export async function getRagIndexStats(): Promise<RagIndexStats> {
+  return invoke<RagIndexStats>("get_rag_index_stats");
+}
+
+export async function indexSingleSession(
+  sessionId: string
+): Promise<RagIndexStats> {
+  return invoke<RagIndexStats>("index_single_session", { sessionId });
+}
+
+export async function reindexAllSessions(
+  forceReset = false
+): Promise<RagIndexStats> {
+  return invoke<RagIndexStats>("reindex_all_sessions", { forceReset });
+}
+
+export async function searchHybridRag(
+  query: string,
+  filters?: SearchFilters,
+  topK = 15
+): Promise<RagCitation[]> {
+  return invoke<RagCitation[]>("search_hybrid_rag", {
+    query,
+    filters: filters ?? {},
+    topK,
+  });
+}
+
+export async function listGlobalRagMessages(): Promise<
+  GlobalChatMessageRecord[]
+> {
+  return invoke<GlobalChatMessageRecord[]>("list_global_rag_messages");
+}
+
+export async function clearGlobalRagChat(): Promise<void> {
+  return invoke<void>("clear_global_rag_chat");
+}
+
+export async function streamGlobalRagChat(params: {
+  requestId: string;
+  profileId: string;
+  userMessage: string;
+  filters?: SearchFilters;
+  topK?: number;
+}): Promise<GlobalChatMessageRecord> {
+  return invoke<GlobalChatMessageRecord>("stream_global_rag_chat", {
+    requestId: params.requestId,
+    profileId: params.profileId,
+    userMessage: params.userMessage,
+    filters: params.filters ?? {},
+    topK: params.topK ?? 8,
+  });
+}
+
+export function onRagReindexProgress(
+  callback: (event: RagReindexProgressEvent) => void
+): Promise<UnlistenFn> {
+  return listen<RagReindexProgressEvent>("rag:reindex-progress", (ev) =>
+    callback(ev.payload)
+  );
+}
+
+// --- Windows 11 Integration: System Tray, Overlay, Shortcuts & Settings ---
+
+export async function setLiveMicMuted(
+  muted: boolean
+): Promise<LiveSessionStatus> {
+  return invoke<LiveSessionStatus>("set_live_mic_muted", { muted });
+}
+
+export async function addLiveQuickBookmark(
+  content?: string | null
+): Promise<number> {
+  return invoke<number>("add_live_quick_bookmark", {
+    content: content ?? null,
+  });
+}
+
+export async function getAppSettings(): Promise<AppSettingsRecord> {
+  return invoke<AppSettingsRecord>("get_app_settings");
+}
+
+export async function saveAppSettings(
+  input: SaveAppSettingsInput
+): Promise<AppSettingsRecord> {
+  return invoke<AppSettingsRecord>("save_app_settings", { input });
+}
+
+export async function runAudioRetentionNow(): Promise<AudioRetentionReport> {
+  return invoke<AudioRetentionReport>("run_audio_retention_now");
+}
+
+export async function getAudioStorageStats(): Promise<AudioRetentionReport> {
+  return invoke<AudioRetentionReport>("get_audio_storage_stats");
+}
+
+export async function toggleOverlayWindow(): Promise<boolean> {
+  return invoke<boolean>("toggle_overlay_window");
+}
+
+export async function hideOverlayWindow(): Promise<void> {
+  return invoke<void>("hide_overlay_window");
+}
+
+export async function showMainWindow(): Promise<void> {
+  return invoke<void>("show_main_window");
+}
+
+export function onAppShortcut(
+  callback: (event: AppShortcutEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AppShortcutEvent>("app:shortcut", (ev) =>
+    callback(ev.payload)
+  );
+}

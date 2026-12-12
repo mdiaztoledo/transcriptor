@@ -1,0 +1,336 @@
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+import { uiStorage } from "../lib/persist";
+import {
+  addLiveQuickBookmark,
+  formatTauriError,
+  getLiveSegments,
+  getLiveStatus,
+  importAndTranscribeMedia,
+  setLiveMicMuted,
+  setLivePaused,
+  setLiveTranscriptionPaused,
+  startLiveTranscription,
+  stopLiveTranscription,
+} from "../lib/tauri";
+import type {
+  AudioChannel,
+  CaptureConfig,
+  ImportedTranscriptionResult,
+  LiveFinalEvent,
+  LivePartialEvent,
+  LiveSessionStatus,
+  LiveSessionSummary,
+  VadConfig,
+} from "../types";
+
+interface LiveTranscriptStoreState {
+  status: LiveSessionStatus;
+  partials: Partial<Record<AudioChannel, LivePartialEvent>>;
+  segments: LiveFinalEvent[];
+  /** Stretches recorded without transcription (toMs is null while still stopped). */
+  gaps: { fromMs: number; toMs: number | null }[];
+  lastSummary: LiveSessionSummary | null;
+  selectedModelId: string;
+  language: string;
+  initialPrompt: string;
+  sessionTitle: string;
+  folderId: string | null;
+  saveAudio: boolean;
+  recordOnly: boolean;
+  enableDiarization: boolean;
+  vadConfig: VadConfig;
+  toggling: boolean;
+  importingMedia: boolean;
+  importedResult: ImportedTranscriptionResult | null;
+  error: string | null;
+
+  syncLiveState: () => Promise<void>;
+  refreshStatus: () => Promise<void>;
+  setSelectedModelId: (id: string) => void;
+  setLanguage: (lang: string) => void;
+  setInitialPrompt: (prompt: string) => void;
+  setSessionTitle: (title: string) => void;
+  setFolderId: (folderId: string | null) => void;
+  setSaveAudio: (save: boolean) => void;
+  setRecordOnly: (v: boolean) => void;
+  setEnableDiarization: (enable: boolean) => void;
+  updateVadConfig: (patch: Partial<VadConfig>) => void;
+  resetVadConfig: () => void;
+  applyPartial: (ev: LivePartialEvent) => void;
+  applyFinal: (ev: LiveFinalEvent) => void;
+  startLive: (capture: CaptureConfig) => Promise<void>;
+  stopLive: () => Promise<void>;
+  togglePause: () => Promise<void>;
+  /** Stops/resumes only the transcription; the audio keeps being recorded. */
+  toggleTranscription: () => Promise<void>;
+  toggleMicMute: () => Promise<void>;
+  addBookmark: (content?: string | null) => Promise<number | null>;
+  clearTranscript: () => void;
+  runMediaImport: (params: {
+    filePath: string;
+    modelId: string;
+    language: string;
+    initialPrompt: string | null;
+    useVad: boolean;
+    enableDiarization: boolean;
+    folderId?: string | null;
+  }) => Promise<ImportedTranscriptionResult | null>;
+  clearImportedResult: () => void;
+  clearError: () => void;
+}
+
+const DEFAULT_STATUS: LiveSessionStatus = {
+  active: false,
+  paused: false,
+  transcriptionPaused: false,
+  micMuted: false,
+  sessionId: null,
+  elapsedMs: 0,
+  modelId: null,
+  engineId: null,
+  language: "es",
+  diarizationActive: false,
+  segmentsCount: 0,
+  avgLatencyMs: 0,
+  backlogMs: 0,
+};
+
+export const DEFAULT_VAD: VadConfig = {
+  threshold: 0.5,
+  minSilenceMs: 550,
+  minSpeechMs: 250,
+  maxSegmentMs: 20_000,
+  speechPadMs: 200,
+};
+
+export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
+  persist(
+    (set, get) => ({
+      status: DEFAULT_STATUS,
+      partials: {},
+      segments: [],
+      gaps: [],
+      lastSummary: null,
+      selectedModelId: "",
+      language: "es",
+      initialPrompt: "",
+      sessionTitle: "",
+      folderId: null,
+      saveAudio: true,
+      recordOnly: false,
+      enableDiarization: false,
+      vadConfig: DEFAULT_VAD,
+      toggling: false,
+      importingMedia: false,
+      importedResult: null,
+      error: null,
+
+      syncLiveState: async () => {
+        try {
+          const [status, segments] = await Promise.all([
+            getLiveStatus(),
+            getLiveSegments(),
+          ]);
+          // Only replace the transcript when the backend has something to show;
+          // otherwise keep whatever the user is looking at.
+          set((s) => ({
+            status,
+            segments: status.active || segments.length > 0 ? segments : s.segments,
+          }));
+        } catch {
+          // Ignore transient sync errors (e.g. during startup).
+        }
+      },
+
+      refreshStatus: async () => {
+        try {
+          const status = await getLiveStatus();
+          set({ status });
+        } catch {
+          // Ignore transient status errors.
+        }
+      },
+
+      setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
+      setLanguage: (language) => set({ language }),
+      setInitialPrompt: (initialPrompt) => set({ initialPrompt }),
+      setSessionTitle: (sessionTitle) => set({ sessionTitle }),
+      setFolderId: (folderId) => set({ folderId }),
+      setSaveAudio: (saveAudio) => set({ saveAudio }),
+      setRecordOnly: (recordOnly) => set({ recordOnly }),
+      setEnableDiarization: (enableDiarization) => set({ enableDiarization }),
+      updateVadConfig: (patch) =>
+        set((state) => ({ vadConfig: { ...state.vadConfig, ...patch } })),
+      resetVadConfig: () => set({ vadConfig: DEFAULT_VAD }),
+
+      applyPartial: (ev) =>
+        set((state) => {
+          // Ignore stale partials that arrive after their final segment.
+          if (state.segments.some((s) => s.utteranceId === ev.utteranceId && s.channel === ev.channel)) {
+            return state;
+          }
+          return { partials: { ...state.partials, [ev.channel]: ev } };
+        }),
+
+      applyFinal: (ev) =>
+        set((state) => {
+          const nextPartials = { ...state.partials };
+          const currentPartial = nextPartials[ev.channel];
+          if (!currentPartial || currentPartial.utteranceId <= ev.utteranceId) {
+            delete nextPartials[ev.channel];
+          }
+          if (state.segments.some((s) => s.id === ev.id)) {
+            return { partials: nextPartials };
+          }
+          const nextSegments = [...state.segments, ev];
+          return {
+            partials: nextPartials,
+            segments: nextSegments,
+            status: { ...state.status, segmentsCount: nextSegments.length },
+          };
+        }),
+
+      startLive: async (capture) => {
+        const state = get();
+        if (state.toggling || state.status.active) return;
+        if (!state.selectedModelId && !state.recordOnly) {
+          set({
+            error:
+              "Elige un modelo de transcripción instalado antes de empezar. Puedes descargar uno en Modelos.",
+          });
+          return;
+        }
+
+        set({ toggling: true, error: null, partials: {}, segments: [], gaps: [], lastSummary: null });
+        try {
+          const status = await startLiveTranscription({
+            capture,
+            modelId: state.selectedModelId,
+            language: state.language,
+            initialPrompt: state.initialPrompt.trim() || null,
+            vad: state.vadConfig,
+            enableDiarization: state.enableDiarization,
+            partialIntervalMs: 850,
+            sessionTitle: state.sessionTitle.trim() || null,
+            folderId: state.folderId,
+            saveAudio: state.recordOnly || state.saveAudio,
+            recordOnly: state.recordOnly,
+          });
+          set({ status, toggling: false });
+        } catch (err) {
+          set({ toggling: false, error: formatTauriError(err) });
+        }
+      },
+
+      stopLive: async () => {
+        if (get().toggling) return;
+        set({ toggling: true, error: null });
+        try {
+          const summary = await stopLiveTranscription();
+          set({
+            status: {
+              ...DEFAULT_STATUS,
+              language: get().language,
+              segmentsCount: summary.segments.length,
+              avgLatencyMs: summary.avgLatencyMs,
+            },
+            partials: {},
+            segments: summary.segments.length > 0 ? summary.segments : get().segments,
+            lastSummary: summary,
+            sessionTitle: "",
+            toggling: false,
+          });
+        } catch (err) {
+          set({ toggling: false, error: formatTauriError(err) });
+        }
+      },
+
+      togglePause: async () => {
+        const nextPaused = !get().status.paused;
+        try {
+          const status = await setLivePaused(nextPaused);
+          set({ status, partials: nextPaused ? {} : get().partials });
+        } catch (err) {
+          set({ error: formatTauriError(err) });
+        }
+      },
+
+      toggleTranscription: async () => {
+        const next = !get().status.transcriptionPaused;
+        try {
+          const status = await setLiveTranscriptionPaused(next);
+          const gaps = [...get().gaps];
+          if (next) {
+            gaps.push({ fromMs: status.elapsedMs, toMs: null });
+          } else if (gaps.length > 0 && gaps[gaps.length - 1].toMs === null) {
+            gaps[gaps.length - 1] = { ...gaps[gaps.length - 1], toMs: status.elapsedMs };
+          }
+          set({ status, gaps, partials: next ? {} : get().partials });
+        } catch (err) {
+          set({ error: formatTauriError(err) });
+        }
+      },
+
+      toggleMicMute: async () => {
+        const nextMuted = !get().status.micMuted;
+        try {
+          const status = await setLiveMicMuted(nextMuted);
+          set({ status });
+        } catch (err) {
+          set({ error: formatTauriError(err) });
+        }
+      },
+
+      addBookmark: async (content) => {
+        try {
+          return await addLiveQuickBookmark(content ?? null);
+        } catch (err) {
+          set({ error: formatTauriError(err) });
+          return null;
+        }
+      },
+
+      clearTranscript: () => set({ partials: {}, segments: [], gaps: [], lastSummary: null }),
+
+      runMediaImport: async (params) => {
+        set({ importingMedia: true, error: null, importedResult: null });
+        try {
+          const importedResult = await importAndTranscribeMedia(params);
+          set({ importingMedia: false, importedResult });
+          return importedResult;
+        } catch (err) {
+          set({ importingMedia: false, error: formatTauriError(err) });
+          return null;
+        }
+      },
+
+      clearImportedResult: () => set({ importedResult: null }),
+      clearError: () => set({ error: null }),
+    }),
+    {
+      name: "transcriptor.live-config",
+      storage: uiStorage,
+      version: 1,
+      partialize: (s) => ({
+        selectedModelId: s.selectedModelId,
+        language: s.language,
+        initialPrompt: s.initialPrompt,
+        folderId: s.folderId,
+        saveAudio: s.saveAudio,
+        recordOnly: s.recordOnly,
+        enableDiarization: s.enableDiarization,
+        vadConfig: s.vadConfig,
+      }),
+      // Deep-merge so a stored vadConfig missing newer keys keeps the defaults.
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<LiveTranscriptStoreState>;
+        return {
+          ...current,
+          ...p,
+          vadConfig: { ...DEFAULT_VAD, ...(p.vadConfig ?? {}) },
+        };
+      },
+    }
+  )
+);

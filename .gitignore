@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/runtime/
+
+# Local runtime databases, audio & logs
+*.db
+*.db-wal
+*.db-shm
+*.wav
+*.opus
+*.log
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp

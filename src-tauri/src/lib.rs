@@ -1,0 +1,349 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod ai;
+pub mod audio;
+pub mod commands;
+pub mod db;
+pub mod desktop;
+pub mod error;
+pub mod export;
+pub mod models;
+pub mod paths;
+pub mod security;
+pub mod stt;
+
+use std::sync::{Arc, Mutex};
+
+use tauri::{Manager, WindowEvent};
+use tracing::{error, info, warn};
+
+use crate::ai::AiStreamRegistry;
+use crate::audio::capture::AudioManager;
+use crate::commands::ai::{
+    cancel_ai_stream, clear_session_chat, delete_ai_profile, delete_prompt_template,
+    delete_session_ai_output, get_local_llm_status, get_session_ai_state, list_ai_profiles,
+    list_prompt_templates, stop_local_llm, translate_session, use_local_llm_model,
+    reset_builtin_templates, run_prompt_template, save_ai_profile, save_prompt_template,
+    stream_session_chat, test_ai_profile_connection,
+};
+use crate::commands::audio::{
+    get_audio_status, list_audio_sources, record_audio_test, start_audio_capture,
+    stop_audio_capture,
+};
+use crate::commands::library::{
+    create_folder, create_note, create_session, create_tag, delete_folder, delete_note,
+    delete_segment, delete_session, delete_tag, export_session_content, export_session_to_file,
+    get_session_detail, list_folders, list_sessions, list_tags, merge_segments, rename_speaker,
+    search_transcripts, set_session_tags, split_segment, update_folder, update_note,
+    update_segment, update_session, archive_sessions, delete_sessions_audio,
+    compress_sessions_audio, delete_sessions_permanently, empty_trash, export_ai_output, finalize_stuck_session,
+    get_maintenance_report, move_sessions_to_folder, restore_sessions, reveal_session_audio,
+    run_library_maintenance, search_documents, tag_sessions, trash_sessions,
+};
+use crate::commands::models::{
+    add_hub_model, cancel_model_download, delete_model, download_model, import_local_model,
+    list_hub_files, list_model_catalog, search_hub_models,
+    pause_model_download, transcribe_wav_offline,
+};
+use crate::commands::rag::{
+    clear_global_rag_chat, get_embedding_settings, get_rag_index_stats, index_single_session,
+    list_global_rag_messages, reindex_all_sessions, save_embedding_settings, search_hybrid_rag,
+    stream_global_rag_chat,
+};
+use crate::commands::settings::{
+    change_storage_location, get_app_settings, get_audio_storage_stats, get_storage_locations,
+    hide_overlay_window, restart_app, run_audio_retention_now, save_app_settings,
+    show_main_window, toggle_overlay_window,
+};
+use crate::commands::stt::{
+    add_live_quick_bookmark, get_live_segments, get_live_status, import_and_transcribe_media,
+    retranscribe_session,
+    set_live_mic_muted, set_live_paused, set_live_transcription_paused, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
+};
+use crate::commands::system::{get_system_status, refresh_hardware_report, AppState};
+use crate::db::Database;
+use crate::error::AppError;
+use crate::models::downloader::ModelDownloader;
+use crate::stt::hardware::detect_hardware;
+use crate::stt::pipeline::LivePipelineManager;
+use crate::ai::local_llm::LocalLlmServer;
+use crate::stt::whisper_engine::WhisperEngine;
+
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}
+
+fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
+    let default_data_dir = app.path().app_local_data_dir().map_err(|err| {
+        AppError::Io(format!(
+            "No se pudo resolver la carpeta local de datos ({err})."
+        ))
+    })?;
+    std::fs::create_dir_all(&default_data_dir)?;
+
+    let resolved = paths::resolve(&default_data_dir);
+    let paths::ResolvedPaths {
+        data_dir: app_data_dir,
+        models_dir,
+        audio_dir,
+        registry_path,
+        db_path,
+        ..
+    } = resolved;
+
+    std::fs::create_dir_all(&app_data_dir)?;
+    std::fs::create_dir_all(&models_dir)?;
+    std::fs::create_dir_all(&audio_dir)?;
+
+    // Audio playback goes through the asset protocol; allow the (possibly custom) audio folder.
+    let _ = app.asset_protocol_scope().allow_directory(&audio_dir, true);
+
+    let mut db = Database::open(&db_path)?;
+    recover_stuck_sessions(&db);
+    purge_expired_trash(&mut db);
+    if let Ok(retention) = db.apply_audio_retention(&audio_dir) {
+        if retention.files_removed > 0 {
+            info!(
+                removed = retention.files_removed,
+                bytes_freed = retention.bytes_freed,
+                "Política de retención de audio aplicada al arrancar"
+            );
+        }
+    }
+    let hardware = detect_hardware();
+    crate::stt::whisper_server::set_models_dir(&models_dir);
+    if let Ok(settings) = db.get_app_settings() {
+        crate::stt::whisper_server::set_gpu_allowed(settings.acceleration != "cpu");
+    }
+
+    info!(
+        data_dir = %app_data_dir.display(),
+        models_dir = %models_dir.display(),
+        backend = ?hardware.recommended_backend,
+        gpus = hardware.gpus.len(),
+        "Transcriptor inicializado correctamente"
+    );
+
+    Ok(AppState {
+        db: Arc::new(Mutex::new(db)),
+        hardware: Mutex::new(hardware),
+        audio: Arc::new(AudioManager::new()),
+        downloader: Arc::new(ModelDownloader::new()),
+        whisper: Arc::new(Mutex::new(WhisperEngine::new())),
+        live_pipeline: Arc::new(LivePipelineManager::new()),
+        ai_streams: Arc::new(AiStreamRegistry::new()),
+        local_llm: Arc::new(LocalLlmServer::new()),
+        default_data_dir,
+        app_data_dir,
+        models_dir,
+        audio_dir,
+        registry_path,
+    })
+}
+
+/// At startup nothing can be recording, so any session still "in progress" was
+/// interrupted (crash, forced exit). Close it, keeping whatever audio was saved.
+fn recover_stuck_sessions(db: &Database) {
+    let Ok(stuck) = db.unfinished_sessions(None) else {
+        return;
+    };
+    for (id, audio_path) in stuck {
+        let audio_ms = audio_path
+            .as_deref()
+            .and_then(crate::commands::library::wav_duration_ms);
+        if let Err(err) = db.finalize_session_now(&id, audio_ms, None) {
+            warn!(error = %err, session_id = %id, "No se pudo cerrar una sesión interrumpida");
+        } else {
+            info!(session_id = %id, "Sesión interrumpida cerrada al arrancar");
+        }
+    }
+}
+
+fn purge_expired_trash(db: &mut Database) {
+    let days = db.get_app_settings().map(|s| s.trash_retention_days).unwrap_or(30);
+    let Ok(ids) = db.expired_trash_ids(days) else {
+        return;
+    };
+    if ids.is_empty() {
+        return;
+    }
+    match db.delete_sessions_permanently(&ids) {
+        Ok(audio) => {
+            for path in audio {
+                let _ = std::fs::remove_file(path);
+            }
+            info!(count = ids.len(), "Papelera vaciada (sesiones caducadas)");
+        }
+        Err(err) => warn!(error = %err, "No se pudo vaciar la papelera"),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    init_tracing();
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([desktop::AUTOSTART_ARG])
+                .build(),
+        )
+        .setup(|app| {
+            let state = initialize_app_state(app).inspect_err(|err| {
+                error!(error = %err, "Error crítico durante el arranque");
+            })?;
+            let settings = state
+                .db
+                .lock()
+                .map_err(|_| AppError::Database("No se pudo leer ajustes iniciales.".to_string()))?
+                .get_app_settings()?;
+            app.manage(state);
+            desktop::setup_system_tray(app)?;
+            desktop::apply_startup_visibility(app.handle(), &settings);
+            if let Err(err) = desktop::register_app_shortcuts(app.handle(), &settings) {
+                warn!(error = %err, "No se pudieron registrar todos los atajos globales al iniciar");
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == desktop::MAIN_WINDOW_LABEL {
+                    let minimize = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .db
+                        .lock()
+                        .ok()
+                        .and_then(|db| db.get_app_settings().ok())
+                        .map(|s| s.minimize_to_tray)
+                        .unwrap_or(true);
+                    api.prevent_close();
+                    if minimize {
+                        let _ = window.hide();
+                        desktop::hide_overlay_window(window.app_handle());
+                    } else {
+                        // The overlay window intercepts its own close, so letting only the
+                        // main window close would leave an orphan process. Exit explicitly.
+                        desktop::shutdown_app(window.app_handle());
+                    }
+                } else if window.label() == desktop::OVERLAY_WINDOW_LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_system_status,
+            refresh_hardware_report,
+            list_audio_sources,
+            start_audio_capture,
+            stop_audio_capture,
+            get_audio_status,
+            record_audio_test,
+            list_model_catalog,
+            download_model,
+            pause_model_download,
+            cancel_model_download,
+            delete_model,
+            import_local_model,
+            transcribe_wav_offline,
+            start_live_transcription,
+            stop_live_transcription,
+            set_live_paused,
+            set_live_transcription_paused,
+            compress_sessions_audio,
+            transcribe_pending_gaps,
+            set_live_mic_muted,
+            add_live_quick_bookmark,
+            get_live_status,
+            get_live_segments,
+            import_and_transcribe_media,
+            list_folders,
+            create_folder,
+            update_folder,
+            delete_folder,
+            list_tags,
+            create_tag,
+            delete_tag,
+            set_session_tags,
+            list_sessions,
+            get_session_detail,
+            create_session,
+            update_session,
+            delete_session,
+            update_segment,
+            delete_segment,
+            rename_speaker,
+            merge_segments,
+            split_segment,
+            create_note,
+            update_note,
+            delete_note,
+            search_transcripts,
+            export_session_content,
+            export_session_to_file,
+            list_ai_profiles,
+            save_ai_profile,
+            delete_ai_profile,
+            test_ai_profile_connection,
+            list_prompt_templates,
+            save_prompt_template,
+            delete_prompt_template,
+            reset_builtin_templates,
+            get_session_ai_state,
+            stream_session_chat,
+            run_prompt_template,
+            cancel_ai_stream,
+            delete_session_ai_output,
+            clear_session_chat,
+            get_embedding_settings,
+            save_embedding_settings,
+            get_rag_index_stats,
+            index_single_session,
+            reindex_all_sessions,
+            search_hybrid_rag,
+            list_global_rag_messages,
+            clear_global_rag_chat,
+            stream_global_rag_chat,
+            get_app_settings,
+            save_app_settings,
+            run_audio_retention_now,
+            get_audio_storage_stats,
+            toggle_overlay_window,
+            hide_overlay_window,
+            show_main_window,
+            get_storage_locations,
+            change_storage_location,
+            restart_app,
+            trash_sessions,
+            restore_sessions,
+            archive_sessions,
+            delete_sessions_permanently,
+            empty_trash,
+            delete_sessions_audio,
+            move_sessions_to_folder,
+            tag_sessions,
+            finalize_stuck_session,
+            get_maintenance_report,
+            run_library_maintenance,
+            reveal_session_audio,
+            search_documents,
+            export_ai_output,
+            retranscribe_session,
+            get_local_llm_status,
+            stop_local_llm,
+            use_local_llm_model,
+            translate_session,
+            search_hub_models,
+            list_hub_files,
+            add_hub_model
+        ]);
+
+    if let Err(err) = builder.run(tauri::generate_context!()) {
+        error!(error = %err, "Error ejecutando el ciclo principal de Tauri");
+    }
+}

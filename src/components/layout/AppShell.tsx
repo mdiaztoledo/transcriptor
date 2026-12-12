@@ -1,0 +1,239 @@
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import {
+  Bot,
+  Boxes,
+  Library,
+  Mic,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PictureInPicture2,
+  Settings,
+  Sun,
+} from "lucide-react";
+import { formatTauriError, toggleOverlayWindow } from "../../lib/tauri";
+import { formatShortClock } from "../../lib/format";
+import { useNativeEventBridge } from "../../lib/eventBridge";
+import { useAppStore } from "../../stores/useAppStore";
+import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import type { AppSection, ThemePreference } from "../../types";
+
+interface NavItem {
+  id: AppSection;
+  label: string;
+  icon: typeof Mic;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "recorder", label: "Grabar", icon: Mic },
+  { id: "library", label: "Biblioteca", icon: Library },
+  { id: "ai", label: "Asistente IA", icon: Bot },
+  { id: "models", label: "Modelos", icon: Boxes },
+];
+
+const THEME_CYCLE: Record<ThemePreference, { next: ThemePreference; label: string; icon: typeof Sun }> = {
+  system: { next: "light", label: "Tema: sistema", icon: Monitor },
+  light: { next: "dark", label: "Tema: claro", icon: Sun },
+  dark: { next: "system", label: "Tema: oscuro", icon: Moon },
+};
+
+/** Ticks once per second while a live session runs, for the elapsed timer. */
+function useElapsedMs(active: boolean, baseMs: number, paused: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  const [anchor, setAnchor] = useState(() => ({ base: baseMs, at: Date.now() }));
+
+  useEffect(() => {
+    setAnchor({ base: baseMs, at: Date.now() });
+  }, [baseMs]);
+
+  useEffect(() => {
+    if (!active || paused) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [active, paused]);
+
+  if (!active) return 0;
+  return paused ? anchor.base : anchor.base + Math.max(0, now - anchor.at);
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const {
+    activeSection,
+    navCollapsed,
+    theme,
+    setActiveSection,
+    toggleNav,
+    setTheme,
+  } = useAppStore();
+  const liveStatus = useLiveTranscriptStore((s) => s.status);
+  const refreshLiveStatus = useLiveTranscriptStore((s) => s.refreshStatus);
+  const [overlayError, setOverlayError] = useState<string | null>(null);
+
+  useNativeEventBridge();
+
+  // Keep elapsed time / pause state in sync while recording (cheap status call).
+  useEffect(() => {
+    if (!liveStatus.active) return;
+    const t = setInterval(() => void refreshLiveStatus(), 2000);
+    return () => clearInterval(t);
+  }, [liveStatus.active, refreshLiveStatus]);
+
+  const elapsed = useElapsedMs(liveStatus.active, liveStatus.elapsedMs, liveStatus.paused);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      root.classList.toggle("dark", theme === "dark" || (theme === "system" && media.matches));
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
+
+  const themeMeta = THEME_CYCLE[theme];
+  const ThemeIcon = themeMeta.icon;
+
+  const navButton = (item: NavItem) => {
+    const Icon = item.icon;
+    const active = activeSection === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setActiveSection(item.id)}
+        title={navCollapsed ? item.label : undefined}
+        aria-current={active ? "page" : undefined}
+        className={`relative flex h-9 w-full items-center gap-2.5 rounded-md text-[13px] transition-colors ${
+          navCollapsed ? "justify-center px-0" : "px-2.5"
+        } ${
+          active
+            ? "bg-zinc-200/70 font-semibold text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50"
+            : "text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100"
+        }`}
+      >
+        {active && (
+          <span className="absolute top-2 bottom-2 left-0 w-[3px] rounded-full bg-accent-600 dark:bg-accent-400" />
+        )}
+        <Icon className="h-4 w-4 shrink-0" />
+        {!navCollapsed && <span className="truncate">{item.label}</span>}
+        {item.id === "recorder" && liveStatus.active && (
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              navCollapsed ? "absolute top-1.5 right-1.5" : "ml-auto"
+            } ${liveStatus.paused ? "bg-amber-500" : "animate-pulse bg-red-600"}`}
+          />
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden">
+      <aside
+        className={`flex shrink-0 flex-col border-r border-zinc-200 bg-zinc-50 py-2 transition-[width] duration-150 dark:border-zinc-800 dark:bg-zinc-900/60 ${
+          navCollapsed ? "w-14 px-2" : "w-48 px-2"
+        }`}
+      >
+        <div className={`mb-3 flex h-9 items-center ${navCollapsed ? "justify-center" : "justify-between pl-2"}`}>
+          {!navCollapsed && (
+            <div className="flex items-center gap-2">
+              <Logo />
+              <span className="text-[13px] font-semibold tracking-tight">Transcriptor</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={toggleNav}
+            className="icon-btn"
+            title={navCollapsed ? "Expandir menú" : "Contraer menú"}
+          >
+            {navCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+          </button>
+        </div>
+
+        <nav className="flex flex-col gap-0.5">{NAV_ITEMS.map(navButton)}</nav>
+
+        <div className="mt-auto flex flex-col gap-0.5">
+          {liveStatus.active && (
+            <button
+              type="button"
+              onClick={() => setActiveSection("recorder")}
+              title="Ir a la grabación en curso"
+              className={`mb-2 flex items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs font-semibold ${
+                navCollapsed ? "justify-center" : ""
+              } ${
+                liveStatus.paused
+                  ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+                  : "border-red-300 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  liveStatus.paused ? "bg-amber-500" : "animate-pulse bg-red-600"
+                }`}
+              />
+              {!navCollapsed && (
+                <>
+                  <span>{liveStatus.paused ? "En pausa" : "Transcribiendo"}</span>
+                  <span className="timestamp ml-auto">{formatShortClock(elapsed)}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {overlayError && !navCollapsed && (
+            <p className="mb-1 px-1 text-[11px] text-red-600 dark:text-red-400">{overlayError}</p>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setOverlayError(null);
+              toggleOverlayWindow().catch((err) => setOverlayError(formatTauriError(err)));
+            }}
+            title="Subtítulos flotantes siempre visibles sobre otras ventanas"
+            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
+              navCollapsed ? "justify-center" : "px-2.5"
+            }`}
+          >
+            <PictureInPicture2 className="h-4 w-4 shrink-0" />
+            {!navCollapsed && "Subtítulos flotantes"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme(themeMeta.next)}
+            title={`${themeMeta.label} (clic para cambiar)`}
+            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
+              navCollapsed ? "justify-center" : "px-2.5"
+            }`}
+          >
+            <ThemeIcon className="h-4 w-4 shrink-0" />
+            {!navCollapsed && themeMeta.label}
+          </button>
+
+          {navButton({ id: "settings", label: "Ajustes", icon: Settings })}
+        </div>
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
+    </div>
+  );
+}
+
+function Logo() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden>
+      <rect width="24" height="24" rx="6" className="fill-accent-600" />
+      <path
+        d="M6 9.5v5M9 7v10M12 9v6M15 6v12M18 10v4"
+        stroke="white"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
