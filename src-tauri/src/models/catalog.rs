@@ -9,6 +9,7 @@ use crate::models::{
     CustomModelRecord, DownloadState, ModelCatalogEntry, ModelEngine, ModelStatusItem,
 };
 use crate::stt::hardware::{evaluate_model_for_hardware, HardwareReport, ModelCompatibility};
+use crate::stt::whisper_server::WhisperBackend;
 
 pub const SILERO_VAD_MODEL_ID: &str = "silero-vad-v5";
 pub const PARAKEET_TDT_V3_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
@@ -227,21 +228,8 @@ pub fn curated_catalog() -> Vec<ModelCatalogEntry> {
         llama_runtime_entry(LlamaBackend::Vulkan),
         llama_runtime_entry(LlamaBackend::Cuda),
         llama_runtime_entry(LlamaBackend::Cpu),
-        ModelCatalogEntry {
-            id: WHISPER_RUNTIME_ID.to_string(),
-            name: "Aceleración NVIDIA (CUDA) para Whisper".to_string(),
-            engine: ModelEngine::WhisperRuntime,
-            filename: "whisper.cpp".to_string(),
-            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip".to_string(),
-            size_bytes: 735_571_214,
-            sha256: Some("34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039".to_string()),
-            languages: vec!["multilingual".to_string()],
-            estimated_vram_mb: 0,
-            estimated_ram_mb: 0,
-            spanish_quality: "—".to_string(),
-            relative_speed: "Varias veces más rápido en tarjetas NVIDIA".to_string(),
-            description: "Hace que los modelos Whisper se ejecuten en la tarjeta gráfica NVIDIA (CUDA). Incluye las librerías necesarias; no hay que instalar nada más. Requiere un driver NVIDIA reciente.".to_string(),
-        },
+        whisper_runtime_entry(WhisperBackend::Cuda),
+        whisper_runtime_entry(WhisperBackend::Vulkan),
         llm_entry(
             "llm-qwen3.5-0.8b",
             "Qwen 3.5 0.8B",
@@ -492,9 +480,46 @@ fn llama_runtime_entry(backend: LlamaBackend) -> ModelCatalogEntry {
     }
 }
 
-/// whisper.cpp release with the CUDA 12 build of `whisper-server.exe` (NVIDIA GPUs).
-/// The zip bundles the CUDA runtime DLLs, so no toolkit has to be installed.
-pub const WHISPER_RUNTIME_ID: &str = "whisper-cuda-runtime";
+/// Download of the Whisper server build for a GPU backend.
+/// CUDA: official whisper.cpp b5907 zip (bundles the CUDA runtime DLLs).
+/// Vulkan: built by this project from the same whisper.cpp b5907 source with the
+/// Vulkan SDK; its only system requirement is the `vulkan-1.dll` that every GPU
+/// driver installs. Published as an asset of our own GitHub release (see README).
+pub fn whisper_runtime_entry(backend: WhisperBackend) -> ModelCatalogEntry {
+    let (name, url, size, sha, speed, description) = match backend {
+        WhisperBackend::Cuda => (
+            "Aceleración NVIDIA (CUDA) para Whisper",
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+            735_571_214_u64,
+            "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+            "Varias veces más rápido en tarjetas NVIDIA",
+            "Transcribe con la tarjeta NVIDIA (CUDA). Incluye las librerías necesarias: no hay que instalar nada más. Requiere un driver NVIDIA reciente.",
+        ),
+        WhisperBackend::Vulkan => (
+            "Aceleración por gráfica (Vulkan) para Whisper",
+            "https://github.com/mdiaztoledo/transcriptor/releases/download/whisper-vulkan-b5907/whisper-bin-win-vulkan-x64.zip",
+            14_172_937_u64,
+            "c43c9e6393aa39c083d51eadd4788cdd8264170a2a1f8cd83bd54a29744c4ac7",
+            "Varias veces más rápido en tarjetas AMD, Intel o NVIDIA",
+            "Transcribe con la tarjeta gráfica usando Vulkan: NVIDIA, AMD o Intel. Incluye todo lo necesario; solo requiere el driver de la gráfica, que ya trae Windows al día.",
+        ),
+    };
+    ModelCatalogEntry {
+        id: backend.id().to_string(),
+        name: name.to_string(),
+        engine: ModelEngine::WhisperRuntime,
+        filename: backend.dir_name().to_string(),
+        url: url.to_string(),
+        size_bytes: size,
+        sha256: Some(sha.to_string()),
+        languages: vec!["multilingual".to_string()],
+        estimated_vram_mb: 0,
+        estimated_ram_mb: 0,
+        spanish_quality: "—".to_string(),
+        relative_speed: speed.to_string(),
+        description: description.to_string(),
+    }
+}
 
 /// For the installed-check: a runtime folder counts only once its server exe exists.
 pub(crate) fn installed_marker(entry: &ModelCatalogEntry, models_dir: &Path) -> PathBuf {
@@ -502,7 +527,8 @@ pub(crate) fn installed_marker(entry: &ModelCatalogEntry, models_dir: &Path) -> 
         let backend = LlamaBackend::from_id(&entry.id).unwrap_or(LlamaBackend::Vulkan);
         crate::ai::local_llm::server_exe_for(models_dir, backend)
     } else if entry.engine == ModelEngine::WhisperRuntime {
-        crate::stt::whisper_server::server_exe(models_dir)
+        let backend = WhisperBackend::from_id(&entry.id).unwrap_or(WhisperBackend::Cuda);
+        crate::stt::whisper_server::server_exe(models_dir, backend)
     } else {
         models_dir.join(&entry.filename)
     }
@@ -542,11 +568,11 @@ fn runtime_fit(entry: &ModelCatalogEntry, hw: &HardwareReport) -> Option<(ModelC
         }
     };
     match entry.engine {
-        ModelEngine::WhisperRuntime => Some(verdict(
-            nvidia,
-            "Recomendado: tienes una tarjeta NVIDIA.",
-            "No sirve en este equipo: necesita una tarjeta NVIDIA.",
-        )),
+        ModelEngine::WhisperRuntime => Some(match WhisperBackend::from_id(&entry.id)? {
+            WhisperBackend::Cuda => verdict(nvidia, "Recomendado: tienes una tarjeta NVIDIA.", "No sirve en este equipo: necesita una tarjeta NVIDIA."),
+            WhisperBackend::Vulkan if nvidia => (ModelCompatibility::Compatible, "Funciona en tu NVIDIA, pero CUDA es más rápido.".to_string()),
+            WhisperBackend::Vulkan => verdict(any_gpu, "Recomendado: usa tu tarjeta gráfica (AMD o Intel).", "Sin gráfica compatible: transcribe con el procesador."),
+        }),
         ModelEngine::LlamaRuntime => Some(match LlamaBackend::from_id(&entry.id)? {
             LlamaBackend::Cuda => verdict(nvidia, "Recomendado: el más rápido en tu tarjeta NVIDIA.", "No sirve en este equipo: necesita una tarjeta NVIDIA."),
             LlamaBackend::Vulkan if nvidia => (ModelCompatibility::Compatible, "Funciona en tu NVIDIA, pero el motor CUDA es más rápido.".to_string()),

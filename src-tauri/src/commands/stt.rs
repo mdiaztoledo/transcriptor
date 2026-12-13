@@ -66,8 +66,8 @@ fn should_use_gpu(state: &AppState) -> Result<bool, AppError> {
     let accelerated_build = cfg!(any(feature = "whisper-cuda", feature = "whisper-vulkan"));
     // The NVIDIA runtime (downloaded from Models) runs outside this process, so it
     // works with the stock build; `gpu_runtime` is `None` when the user forced the CPU.
-    let nvidia_runtime = hw.gpus.iter().any(|g| g.supports_cuda) && crate::stt::whisper_server::gpu_runtime().is_some();
-    Ok((accelerated_build && !matches!(hw.recommended_backend, ComputeBackend::Cpu)) || nvidia_runtime)
+    let gpu_runtime = crate::stt::whisper_server::gpu_runtime(&crate::stt::whisper_server::preferred_backends(&hw)).is_some();
+    Ok((accelerated_build && !matches!(hw.recommended_backend, ComputeBackend::Cpu)) || gpu_runtime)
 }
 
 /// Format and bitrate chosen in Settings (Opus 24 kbps by default).

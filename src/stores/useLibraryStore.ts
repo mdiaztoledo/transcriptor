@@ -95,6 +95,8 @@ interface LibraryStoreState {
   checkedIds: string[];
   exportOptions: ExportOptions;
   retranscribing: boolean;
+  /** Session being retranscribed, so the busy state does not leak to other sessions. */
+  retranscribingSessionId: string | null;
 
   loadAll: () => Promise<void>;
   toggleChecked: (id: string, range?: boolean) => void;
@@ -269,6 +271,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     checkedIds: [],
     exportOptions: loadExportOptions(),
     retranscribing: false,
+    retranscribingSessionId: null,
 
     toggleChecked: (id, range = false) => {
       const { checkedIds, sessions } = get();
@@ -384,29 +387,29 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     retranscribe: async (params) => {
-      set({ retranscribing: true, error: null });
+      set({ retranscribing: true, retranscribingSessionId: params.sessionId, error: null });
       try {
         const detail = await retranscribeSession(params);
         if (get().selectedSessionId === params.sessionId) set({ activeDetail: detail });
         await get().refreshList();
-        set({ retranscribing: false, notice: `Transcripción nueva: ${detail.segments.length} fragmentos.` });
+        set({ retranscribing: false, retranscribingSessionId: null, notice: `Transcripción nueva: ${detail.segments.length} fragmentos.` });
         return true;
       } catch (err) {
-        set({ retranscribing: false, error: formatTauriError(err) });
+        set({ retranscribing: false, retranscribingSessionId: null, error: formatTauriError(err) });
         return false;
       }
     },
 
     transcribeGaps: async (params) => {
-      set({ retranscribing: true, error: null });
+      set({ retranscribing: true, retranscribingSessionId: params.sessionId, error: null });
       try {
         const r = await transcribePendingGaps(params);
         if (get().selectedSessionId === params.sessionId) await get().refreshActiveDetail();
         await get().refreshList();
-        set({ retranscribing: false, notice: `Tramos completados: ${r.segmentsAdded} fragmentos nuevos.` });
+        set({ retranscribing: false, retranscribingSessionId: null, notice: `Tramos completados: ${r.segmentsAdded} fragmentos nuevos.` });
         return true;
       } catch (err) {
-        set({ retranscribing: false, error: formatTauriError(err) });
+        set({ retranscribing: false, retranscribingSessionId: null, error: formatTauriError(err) });
         return false;
       }
     },

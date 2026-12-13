@@ -11,7 +11,7 @@ MIT, ver [LICENSE](LICENSE). Los componentes de terceros y sus licencias están 
 ## Qué hace
 
 - **Transcripción en directo** de tu micrófono, de todo el sonido del sistema o de una aplicación concreta (Teams, Zoom, Meet, el navegador…), con distinción entre «tú» y «los demás». Motores Whisper y Sherpa-ONNX, con detección de voz Silero.
-- **Aceleración por GPU NVIDIA (CUDA)** para Whisper: con large-v3-turbo en una RTX 3090 la transcripción va en tiempo real sin carga apreciable de CPU. Sin NVIDIA usa el procesador.
+- **Aceleración por gráfica** para Whisper: CUDA en NVIDIA y Vulkan en AMD, Intel o NVIDIA. Con large-v3-turbo en una RTX 3090 la transcripción va en tiempo real sin carga apreciable de CPU. Sin gráfica compatible usa el procesador.
 - **El audio es lo primero**: puedes parar la transcripción sin parar la grabación, cambiar de modelo o de idioma y reanudar. Los tramos sin transcribir quedan marcados (la sesión aparece como «Incompleta») y se completan después desde el audio guardado.
 - **Audio ligero**: las grabaciones se guardan en **Opus** (≈16 MB por cada 90 min) por defecto; también MP3, FLAC o WAV. Conversión de grabaciones antiguas y mantenimiento de la carpeta de audio (archivos sin optimizar, huérfanos, grandes o antiguos).
 - **Importar audio y vídeo de otros programas**, varios a la vez: MP3, M4A/AAC, Opus, Vorbis, FLAC, WAV, AIFF, MP4, MKV, WebM…
@@ -27,17 +27,19 @@ Descarga el instalador desde la sección **[Releases](../../releases)**:
 
 Los modelos no vienen incluidos: la primera vez, abre **Modelos** y descarga la detección de voz (Silero VAD) y al menos un modelo de transcripción. Para empezar, *Whisper Small* va bien en cualquier equipo y *large-v3-turbo* es lo mejor con una gráfica NVIDIA.
 
-### Aceleración por gráfica
+### Aceleración por gráfica: qué descargar
 
-La sección **Modelos** marca como «Recomendado» el motor adecuado para tu equipo. En **Ajustes → General → Aceleración por gráfica** puedes forzar el uso del procesador.
+No hace falta elegir a ciegas: la sección **Modelos** muestra, en cada motor de aceleración, si es el **Recomendado** para tu equipo, **Opcional** o **No aplica**. En **Ajustes → General → Aceleración por gráfica** puedes forzar el uso del procesador.
 
-| | Transcripción (Whisper) | Asistente de IA local |
+| Tu equipo | Transcripción (Whisper) | Asistente de IA local |
 |---|---|---|
-| **NVIDIA** | «Aceleración NVIDIA (CUDA) para Whisper» (≈735 MB) | «Motor de IA local · CUDA» (≈770 MB) o Vulkan |
-| **AMD / Intel** | Procesador | «Motor de IA local · Vulkan» (≈39 MB) |
-| **Sin gráfica** | Procesador (un hilo por núcleo físico) | «Motor de IA local · solo procesador» (≈26 MB) |
+| **NVIDIA** | «Aceleración NVIDIA (CUDA) para Whisper» (≈735 MB) | «Motor de IA local · CUDA» (≈770 MB) |
+| **AMD o Intel** | «Aceleración por gráfica (Vulkan) para Whisper» (≈14 MB) | «Motor de IA local · Vulkan» (≈39 MB) |
+| **Sin gráfica útil** | Nada que descargar: usa el procesador | «Motor de IA local · solo procesador» (≈26 MB) |
 
-Medido en una RTX 3090 con un Ryzen 9 5900X (12 núcleos): Whisper large-v3-turbo tarda 0,9 s en GPU frente a 7,7 s en CPU por cada 10 s de audio. El asistente con Qwen 3.5 9B genera unos 129 tokens/s con CUDA, 109 con Vulkan y 8 en CPU. Los motores incluyen sus librerías: no hay que instalar CUDA ni nada más, solo un driver de la gráfica reciente.
+**Requisitos:** solo el driver de tu gráfica al día (Windows lo trae con las actualizaciones; NVIDIA, AMD e Intel incluyen el soporte de Vulkan). Los motores traen todo lo demás: **no hay que instalar el SDK de Vulkan ni CUDA**. Si el motor de la gráfica no arranca, Transcriptor usa el procesador automáticamente.
+
+Medido en una RTX 3090 con un Ryzen 9 5900X (12 núcleos), con el mismo audio: Whisper large-v3-turbo tarda unos 0,2 s con Vulkan o CUDA frente a 10 s en CPU. El asistente con Qwen 3.5 9B genera unos 129 tokens/s con CUDA, 109 con Vulkan y 8 en CPU. En AMD e Intel el motor Vulkan no se ha podido probar en hardware real; en NVIDIA sí.
 
 ## Compilar desde el código
 

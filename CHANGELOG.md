@@ -1,5 +1,25 @@
 # Cambios
 
+## 0.6.1
+
+- **Whisper con Vulkan**: aceleración por gráfica para tarjetas **AMD, Intel y NVIDIA** (además de CUDA en NVIDIA).
+  Descárgala en Modelos → Transcripción → «Aceleración por gráfica (Vulkan) para Whisper» (≈14 MB). Solo necesita el
+  driver de la gráfica; no hay que instalar el SDK de Vulkan. Sin gráfica compatible, Whisper usa el procesador.
+- **Modelos explica qué descargar**: cada motor de aceleración indica si es el recomendado para tu equipo (CUDA en
+  NVIDIA; Vulkan en AMD o Intel) o si no aplica.
+- **Revisión general de la aplicación** (código revisado por dos análisis independientes). Correcciones:
+  - Un cierre inesperado durante una grabación ya no deja el audio sin enlazar: al arrancar se recupera por el
+    identificador de la sesión.
+  - Un Opus cortado a mitad (apagón, cierre forzado) se abre con lo grabado hasta ese punto, en vez de fallar.
+  - Si falla la conversión a FLAC al terminar, se conserva el WAV con la grabación.
+  - «Borrar solo el audio» envía los archivos a la Papelera de Windows, como el resto de borrados de audio.
+  - «Convertir ahora» pide confirmación y usa los ajustes guardados, no los cambios sin guardar.
+  - El monitor de niveles no puede parar la captura de una grabación en curso.
+  - Mantenimiento de audio: si no se puede leer la carpeta, se muestra un error y un botón para reintentar.
+  - Al reanudar con un modelo que no carga, el estado mostrado vuelve a leerse del motor.
+  - Al convertir una sesión, se mantienen el formato y la calidad elegidos.
+  - Los reintentos de transcripción muestran solo la sesión que se está procesando.
+
 ## 0.6.0
 
 - **Asistente de IA local con tres motores**: CUDA (NVIDIA), Vulkan (NVIDIA, AMD, Intel) y solo procesador. La

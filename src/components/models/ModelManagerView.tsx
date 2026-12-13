@@ -82,7 +82,7 @@ function ModelRow({ model }: { model: ModelStatusItem }) {
             <p className="truncate font-medium text-zinc-700 dark:text-zinc-300" title={model.spanishQuality}>{model.spanishQuality}</p>
           </div>
           <div title={model.compatibilityReason}>
-            <p className="text-zinc-400">En tu equipo</p>
+            <p className="text-zinc-400">{model.engine === "whisperRuntime" || model.engine === "llamaRuntime" ? "Para tu equipo" : "En tu equipo"}</p>
             <p className={`truncate font-medium ${compat.cls}`}>{model.engine === "llamaRuntime" || model.engine === "whisperRuntime"
                 ? model.compatibility === "optimal"
                   ? "Recomendado"

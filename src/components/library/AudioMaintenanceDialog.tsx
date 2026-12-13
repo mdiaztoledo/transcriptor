@@ -248,6 +248,13 @@ export function AudioMaintenanceDialog({ onClose }: { onClose: () => void }) {
             <div className="flex justify-center py-10">
               <Spinner className="h-5 w-5 text-zinc-400" />
             </div>
+          ) : !report ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-zinc-500">
+              <p>No se pudo revisar la carpeta de audio.</p>
+              <button type="button" className="btn btn-sm" onClick={() => void scan()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Intentar otra vez
+              </button>
+            </div>
           ) : list.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-zinc-500">
               {tab === "unoptimised" ? "Todo está optimizado." : tab === "orphans" ? "No hay archivos huérfanos." : "Ningún archivo cumple el filtro."}

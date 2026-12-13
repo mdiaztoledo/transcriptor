@@ -245,11 +245,14 @@ function FolderSetting({
 function AudioFormatSection({
   form,
   setForm,
+  savedAudioFormat,
   onMessage,
   onDone,
 }: {
   form: SaveAppSettingsInput;
   setForm: (f: SaveAppSettingsInput) => void;
+  /** The format and bitrate currently saved in the database (not the unsaved form). */
+  savedAudioFormat: { format: string; kbps: number };
   onMessage: (notice: string | null, error: string | null) => void;
   onDone: () => void;
 }) {
@@ -257,9 +260,11 @@ function AudioFormatSection({
   const current = AUDIO_FORMATS.find((f) => f.value === form.audioFormat) ?? AUDIO_FORMATS[0];
 
   const compressAll = async () => {
+    // Re-encodes every recording, archived ones included: only with the saved settings.
+    if (!window.confirm("Se convertirán todas las grabaciones guardadas al formato de Ajustes. Los originales van a la Papelera de Windows. ¿Continuar?")) return;
     setCompressing(true);
     try {
-      const r = await compressSessionsAudio({ format: form.audioFormat, bitrateKbps: form.audioBitrateKbps });
+      const r = await compressSessionsAudio({ format: savedAudioFormat.format, bitrateKbps: savedAudioFormat.kbps });
       onMessage(
         r.converted > 0
           ? `${r.converted} grabaciones convertidas: de ${formatBytes(r.bytesBefore)} a ${formatBytes(r.bytesAfter)}.${r.failed ? ` ${r.failed} no se pudieron convertir y se dejaron como estaban.` : ""}`
@@ -311,7 +316,7 @@ function AudioFormatSection({
       )}
       <Row
         title="Convertir las grabaciones que ya tienes"
-        description="Pasa los audios guardados (por ejemplo los WAV antiguos) a este formato. Cada original se borra solo cuando el nuevo archivo se ha comprobado. Guarda los cambios antes."
+        description="Pasa todas las grabaciones guardadas (por ejemplo los WAV antiguos) al formato que tienes guardado. Los originales van a la Papelera de Windows tras comprobar el nuevo archivo. Los cambios sin guardar no se aplican."
       >
         <button type="button" className="btn" disabled={compressing} onClick={() => void compressAll()}>
           {compressing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <HardDrive className="h-3.5 w-3.5" />}
@@ -325,10 +330,13 @@ function AudioFormatSection({
 function StorageTab({
   form,
   setForm,
+  saved,
   onMessage,
 }: {
   form: SaveAppSettingsInput;
   setForm: (f: SaveAppSettingsInput) => void;
+  /** The last saved settings (the form may hold unsaved edits). */
+  saved: SaveAppSettingsInput;
   onMessage: (notice: string | null, error: string | null) => void;
 }) {
   const [stats, setStats] = useState<AudioRetentionReport | null>(null);
@@ -456,7 +464,13 @@ function StorageTab({
         )}
       </section>
 
-      <AudioFormatSection form={form} setForm={setForm} onMessage={onMessage} onDone={refresh} />
+      <AudioFormatSection
+        form={form}
+        setForm={setForm}
+        savedAudioFormat={{ format: saved.audioFormat, kbps: saved.audioBitrateKbps }}
+        onMessage={onMessage}
+        onDone={refresh}
+      />
 
       <section className="panel">
         <Row
@@ -677,9 +691,9 @@ export function SettingsView() {
                 title="Aceleración por gráfica"
                 description={
                   <>
-                    Para la transcripción y el asistente de IA local. «Automática» usa la gráfica si hay un motor descargado
-                    para ella (CUDA en NVIDIA; Vulkan en AMD, Intel o NVIDIA para el asistente) y si no, el procesador. «Solo
-                    procesador» no usa la gráfica aunque esté disponible.
+                    Para la transcripción y el asistente de IA. «Automática» usa la gráfica si tienes instalado su motor en
+                    Modelos: CUDA en NVIDIA, Vulkan en AMD, Intel o NVIDIA. Si no, usa el procesador. «Solo procesador» nunca
+                    usa la gráfica.
                     {" "}
                     <button type="button" className="underline" onClick={() => useAppStore.getState().openModels("transcription")}>
                       Ir a Modelos
@@ -728,7 +742,7 @@ export function SettingsView() {
               ))}
             </section>
           ) : settingsTab === "storage" ? (
-            <StorageTab form={form} setForm={setForm} onMessage={onMessage} />
+            <StorageTab form={form} setForm={setForm} saved={saved} onMessage={onMessage} />
           ) : settingsTab === "maintenance" ? (
             <MaintenanceTab form={form} setForm={setForm} onMessage={onMessage} />
           ) : systemStatus ? (

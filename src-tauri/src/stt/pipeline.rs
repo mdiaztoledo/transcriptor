@@ -531,16 +531,20 @@ impl LivePipelineManager {
         }
 
         let duration_ms = active_elapsed_ms(&pipeline);
+        // FLAC is recorded as a WAV and converted at the end; if that conversion
+        // failed, the WAV is still the recording and must be linked, never dropped.
+        let has_audio = |p: &PathBuf| std::fs::metadata(p).map(|m| m.len() > 44).unwrap_or(false);
         let saved_audio_path = pipeline.audio_path.as_ref().and_then(|path| {
-            let ok = std::fs::metadata(path)
-                .map(|m| m.len() > 44)
-                .unwrap_or(false);
-            if ok {
-                Some(path.to_string_lossy().into_owned())
-            } else {
-                let _ = std::fs::remove_file(path);
-                None
+            if has_audio(path) {
+                return Some(path.to_string_lossy().into_owned());
             }
+            let staging = path.with_extension("wav");
+            if staging != *path && has_audio(&staging) {
+                warn!(path = %staging.display(), "No se pudo convertir a FLAC; se conserva el WAV");
+                return Some(staging.to_string_lossy().into_owned());
+            }
+            let _ = std::fs::remove_file(path);
+            None
         });
 
         if let (Some(sid), Some(db_arc)) = (pipeline.session_id.as_deref(), pipeline.db.as_ref()) {

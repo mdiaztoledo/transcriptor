@@ -7,6 +7,7 @@ Transcriptor se distribuye bajo la licencia MIT (ver [LICENSE](LICENSE)). Usa lo
 | Componente | Uso | Licencia |
 |---|---|---|
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) / [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) | Transcripción (Whisper) | MIT |
+| whisper.cpp (build Vulkan) | Servidor de Whisper compilado por este proyecto (b5907, `GGML_VULKAN=ON`), publicado en la release `whisper-vulkan-b5907` junto a su licencia | MIT |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | Motor del asistente de IA local (`llama-server`, builds Vulkan, CUDA y CPU) | MIT |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Motor Sherpa-ONNX y diarización | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) y DirectML | Inferencia ONNX (VAD y embeddings) | MIT |

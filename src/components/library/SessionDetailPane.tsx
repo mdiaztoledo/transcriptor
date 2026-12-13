@@ -149,7 +149,9 @@ function RetranscribeDialog({
   /** Transcribe only the stretches that were recorded without text. */
   gapsOnly?: boolean;
 }) {
-  const { retranscribe, transcribeGaps, retranscribing } = useLibraryStore();
+  const { retranscribe, transcribeGaps, retranscribing: busyAny, retranscribingSessionId } = useLibraryStore();
+  // Busy only when this session is the one being transcribed.
+  const retranscribing = busyAny && retranscribingSessionId === session.id;
   const models = useModelsStore((s) => s.models);
   const loadCatalog = useModelsStore((s) => s.loadCatalog);
   const sttModels = models.filter(
@@ -215,13 +217,17 @@ function RetranscribeDialog({
           </select>
         </Field>
       </div>
-      <Field label="Vocabulario (opcional)" hint="Si está vacío se usa el de la carpeta.">
-        <input className="input" value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={retranscribing} placeholder="Nombres, siglas…" />
-      </Field>
-      <label className={`flex items-center gap-2 text-xs ${diarizationReady ? "" : "opacity-50"}`}>
-        <input type="checkbox" className="checkbox" checked={diarize && diarizationReady} disabled={!diarizationReady || retranscribing} onChange={(e) => setDiarize(e.target.checked)} />
-        Distinguir hablantes {!diarizationReady && "(descarga los modelos de diarización en Modelos)"}
-      </label>
+      {!gapsOnly && (
+        <Field label="Vocabulario (opcional)" hint="Si está vacío se usa el de la carpeta.">
+          <input className="input" value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={retranscribing} placeholder="Nombres, siglas…" />
+        </Field>
+      )}
+      {!gapsOnly && (
+        <label className={`flex items-center gap-2 text-xs ${diarizationReady ? "" : "opacity-50"}`}>
+          <input type="checkbox" className="checkbox" checked={diarize && diarizationReady} disabled={!diarizationReady || retranscribing} onChange={(e) => setDiarize(e.target.checked)} />
+          Distinguir hablantes {!diarizationReady && "(descarga los modelos de diarización en Modelos)"}
+        </label>
+      )}
       <div className="flex justify-end gap-2">
         <button
           type="button"

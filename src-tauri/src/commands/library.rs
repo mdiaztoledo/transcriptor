@@ -407,11 +407,27 @@ fn lock_db(db: &Arc<std::sync::Mutex<crate::db::Database>>) -> Result<std::sync:
         .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))
 }
 
+/// Moves audio files to the Windows Recycle Bin (recoverable), falling back to a
+/// plain delete only when the Bin is unavailable. Missing files count as done.
 fn remove_audio_files(paths: Vec<String>) -> usize {
     paths
         .into_iter()
-        .filter(|p| std::fs::remove_file(p).is_ok())
+        .filter(|p| {
+            let path = std::path::Path::new(p);
+            !path.exists() || trash::delete(path).is_ok() || std::fs::remove_file(path).is_ok()
+        })
         .count()
+}
+
+/// Audio file of a live session that was never linked (the app closed before the
+/// recording finished). Live recordings are written as `{session_id}.{ext}`; FLAC is
+/// staged as WAV, so both are looked for.
+pub fn find_unlinked_audio(audio_dir: &std::path::Path, session_id: &str) -> Option<String> {
+    ["opus", "mp3", "flac", "wav"]
+        .iter()
+        .map(|ext| audio_dir.join(format!("{session_id}.{ext}")))
+        .find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 44).unwrap_or(false))
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Duration of a saved recording in any supported format.
@@ -615,17 +631,8 @@ pub async fn finalize_stuck_session(state: State<'_, AppState>, session_id: Stri
     let audio_dir = state.audio_dir.clone();
     tokio::task::spawn_blocking(move || {
         let db = lock_db(&db_arc)?;
-        let mut audio = db.audio_path_of(&session_id)?;
-        // A crashed recording may have left its WAV without being linked.
-        if audio.is_none() {
-            for ext in ["opus", "mp3", "flac", "wav"] {
-                let candidate = audio_dir.join(format!("{session_id}.{ext}"));
-                if candidate.is_file() {
-                    audio = Some(candidate.to_string_lossy().into_owned());
-                    break;
-                }
-            }
-        }
+        // A crashed recording may have left its audio without being linked.
+        let audio = db.audio_path_of(&session_id)?.or_else(|| find_unlinked_audio(&audio_dir, &session_id));
         let duration = audio.as_deref().and_then(wav_duration_ms);
         db.finalize_session_now(&session_id, duration, audio.as_deref())
     })

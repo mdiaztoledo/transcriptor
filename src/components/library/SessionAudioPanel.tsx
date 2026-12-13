@@ -62,7 +62,9 @@ export function SessionAudioPanel({ session }: { session: SessionSummaryRecord }
     return () => {
       alive = false;
     };
-  }, [session.id, session.audioPath]);
+    // Keyed on the session only: a conversion changes the path, and must keep the
+    // format and quality the user just chose.
+  }, [session.id]);
 
   const targetDef = TARGETS.find((t) => t.value === target) ?? TARGETS[0];
 

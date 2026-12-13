@@ -50,6 +50,13 @@ pub async fn start_audio_capture(
 pub async fn stop_audio_capture(
     state: State<'_, AppState>,
 ) -> Result<AudioCaptureStatus, AppError> {
+    // The level monitor and the live recording share the capture: stopping it here
+    // would silently cut the audio of a session that is being recorded.
+    if state.live_pipeline.status().active {
+        return Err(AppError::Audio(
+            "Hay una grabación en curso. Detén la grabación desde el botón «Detener».".to_string(),
+        ));
+    }
     let audio = Arc::clone(&state.audio);
     tokio::task::spawn_blocking(move || audio.stop())
         .await

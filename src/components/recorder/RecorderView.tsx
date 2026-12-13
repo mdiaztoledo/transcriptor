@@ -160,12 +160,14 @@ export function RecorderView() {
     }
   };
 
-  const startStop = () => {
-    if (isLive) void live.stopLive();
-    else {
-      if (captureStatus.active) void audio.stopCapture();
-      void live.startLive(config);
+  const startStop = async () => {
+    if (isLive) {
+      void live.stopLive();
+      return;
     }
+    // Let the old capture finish before a new one opens the same devices.
+    if (captureStatus.active) await audio.stopCapture();
+    void live.startLive(config);
   };
 
   return (
@@ -516,7 +518,7 @@ export function RecorderView() {
         <section className="panel flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 px-3 py-2.5">
           <button
             type="button"
-            onClick={startStop}
+            onClick={() => void startStop()}
             disabled={isLive ? live.toggling : !canStart}
             className={`btn h-9 px-4 text-[13px] font-semibold ${isLive ? "btn-danger" : "btn-primary"}`}
           >

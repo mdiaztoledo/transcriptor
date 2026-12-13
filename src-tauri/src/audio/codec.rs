@@ -495,7 +495,20 @@ fn decode_opus_file(path: &Path) -> Result<Vec<f32>, AppError> {
     let mut buf = vec![0_f32; 5_760 * 2]; // 120 ms @ 48 kHz stereo is the Opus maximum
     let mut n_packets = 0_u64;
 
-    while let Some(pkt) = reader.read_packet().map_err(|e| audio_err("Archivo Opus dañado", e))? {
+    loop {
+        // A recording cut short (crash, power loss) ends in a half-written page:
+        // keep everything decoded up to that point instead of failing the whole file.
+        let pkt = match reader.read_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(err) => {
+                if n_packets == 0 {
+                    return Err(audio_err("Archivo Opus dañado", err));
+                }
+                tracing::warn!(error = %err, packets = n_packets, "Opus truncado: se conserva lo leído");
+                break;
+            }
+        };
         let data = &pkt.data;
         if data.starts_with(b"OpusHead") && data.len() >= 19 {
             channels = usize::from(data[9]).clamp(1, 2);
@@ -707,6 +720,23 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "failed: {failures:?}");
+    }
+
+    /// A crash leaves the last Ogg page half written: everything before it must decode.
+    #[test]
+    fn truncated_opus_still_decodes_what_was_written() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_trunc_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("cut.opus");
+        let mut sink = AudioSink::create(&path, AudioFormat::Opus, 24).expect("sink");
+        sink.write(&tone(10)).expect("write");
+        sink.finish().expect("finish");
+        let full = std::fs::read(&path).expect("read");
+        std::fs::write(&path, &full[..full.len() * 2 / 3]).expect("truncate");
+        let (samples, _) = decode_audio_file(&path).expect("a truncated file must still decode");
+        assert!(samples.len() > 16_000 * 5, "expected most of the audio, got {} samples", samples.len());
+        assert!(audio_duration_ms(&path).unwrap_or(0) > 5_000);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

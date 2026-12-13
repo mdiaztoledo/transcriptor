@@ -105,7 +105,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
     let _ = app.asset_protocol_scope().allow_directory(&audio_dir, true);
 
     let mut db = Database::open(&db_path)?;
-    recover_stuck_sessions(&db);
+    recover_stuck_sessions(&db, &audio_dir);
     purge_expired_trash(&mut db);
     if let Ok(retention) = db.apply_audio_retention(&audio_dir) {
         if retention.files_removed > 0 {
@@ -118,6 +118,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
     }
     let hardware = detect_hardware();
     crate::stt::whisper_server::set_models_dir(&models_dir);
+    crate::stt::whisper_server::set_gpu_preference(crate::stt::whisper_server::preferred_backends(&hardware));
     if let Ok(settings) = db.get_app_settings() {
         crate::stt::whisper_server::set_gpu_allowed(settings.acceleration != "cpu");
     }
@@ -149,15 +150,19 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
 
 /// At startup nothing can be recording, so any session still "in progress" was
 /// interrupted (crash, forced exit). Close it, keeping whatever audio was saved.
-fn recover_stuck_sessions(db: &Database) {
+/// Closes sessions a crash left "in progress". Live recordings link their audio only
+/// when they stop, so the file is looked up by session id and linked here: the audio
+/// is the most important part of a session and must survive a crash.
+fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path) {
     let Ok(stuck) = db.unfinished_sessions(None) else {
         return;
     };
     for (id, audio_path) in stuck {
+        let audio_path = audio_path.or_else(|| crate::commands::library::find_unlinked_audio(audio_dir, &id));
         let audio_ms = audio_path
             .as_deref()
             .and_then(crate::commands::library::wav_duration_ms);
-        if let Err(err) = db.finalize_session_now(&id, audio_ms, None) {
+        if let Err(err) = db.finalize_session_now(&id, audio_ms, audio_path.as_deref()) {
             warn!(error = %err, session_id = %id, "No se pudo cerrar una sesión interrumpida");
         } else {
             info!(session_id = %id, "Sesión interrumpida cerrada al arrancar");

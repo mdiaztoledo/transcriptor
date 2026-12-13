@@ -20,13 +20,46 @@ use crate::audio::TARGET_SAMPLE_RATE;
 use crate::error::AppError;
 use crate::stt::{clean_and_filter_segment, SttEngine, TranscribeOptions, TranscriptSegment};
 
-pub const WHISPER_RUNTIME_DIR: &str = "whisper.cpp";
 pub const WHISPER_SERVER_EXE: &str = "whisper-server.exe";
+
+/// Whisper server builds. CUDA: NVIDIA only, fastest there. Vulkan: any GPU with a
+/// Vulkan driver (NVIDIA, AMD, Intel). The CPU build needs no GPU at all and is the
+/// default in-process engine, so it has no download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhisperBackend {
+    Cuda,
+    Vulkan,
+}
+
+impl WhisperBackend {
+    pub fn all() -> [Self; 2] {
+        [Self::Cuda, Self::Vulkan]
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cuda => "whisper-cuda-runtime",
+            Self::Vulkan => "whisper-vulkan-runtime",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::all().into_iter().find(|b| b.id() == id)
+    }
+
+    /// Each build in its own folder; CUDA keeps the folder used by earlier versions.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Self::Cuda => "whisper.cpp",
+            Self::Vulkan => "whisper.cpp-vulkan",
+        }
+    }
+}
 
 static MODELS_DIR: OnceLock<PathBuf> = OnceLock::new();
 static GPU_ALLOWED: AtomicBool = AtomicBool::new(true);
 
-/// Where the runtime lives (set once the models folder is known).
+/// Where the runtimes live (set once the models folder is known).
 pub fn set_models_dir(dir: &Path) {
     let _ = MODELS_DIR.set(dir.to_path_buf());
 }
@@ -41,8 +74,9 @@ pub fn gpu_allowed() -> bool {
     GPU_ALLOWED.load(Ordering::Acquire)
 }
 
-pub fn server_exe(models_dir: &Path) -> PathBuf {
-    let root = models_dir.join(WHISPER_RUNTIME_DIR);
+/// The official CUDA zip unpacks into a `Release` folder; the Vulkan zip is flat.
+pub fn server_exe(models_dir: &Path, backend: WhisperBackend) -> PathBuf {
+    let root = models_dir.join(backend.dir_name());
     let nested = root.join("Release").join(WHISPER_SERVER_EXE);
     if nested.is_file() {
         nested
@@ -51,29 +85,59 @@ pub fn server_exe(models_dir: &Path) -> PathBuf {
     }
 }
 
-/// Path of the CUDA server if it is installed and the user did not force the CPU.
-pub fn gpu_runtime() -> Option<PathBuf> {
+/// Best installed GPU server for this machine, or `None` (use the CPU). `preferred`
+/// comes from the hardware report: CUDA only with an NVIDIA card, Vulkan with any GPU.
+pub fn gpu_runtime(preferred: &[WhisperBackend]) -> Option<(WhisperBackend, PathBuf)> {
     if !GPU_ALLOWED.load(Ordering::Acquire) {
         return None;
     }
-    let exe = server_exe(MODELS_DIR.get()?);
-    exe.is_file().then_some(exe)
+    let dir = MODELS_DIR.get()?;
+    preferred
+        .iter()
+        .copied()
+        .find_map(|b| {
+            let exe = server_exe(dir, b);
+            exe.is_file().then_some((b, exe))
+        })
 }
 
-pub fn runtime_installed() -> bool {
-    MODELS_DIR.get().map(|d| server_exe(d).is_file()).unwrap_or(false)
+/// Backends the hardware report allows, best first; set once at startup and after
+/// every settings change (the hardware does not change while the app runs).
+static PREFERENCE: std::sync::RwLock<Vec<WhisperBackend>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_gpu_preference(list: Vec<WhisperBackend>) {
+    if let Ok(mut guard) = PREFERENCE.write() {
+        *guard = list;
+    }
+}
+
+pub fn gpu_preference() -> Vec<WhisperBackend> {
+    PREFERENCE.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Backends the machine can use, best first (empty when the GPU must not be used).
+pub fn preferred_backends(hw: &crate::stt::hardware::HardwareReport) -> Vec<WhisperBackend> {
+    let mut out = Vec::new();
+    if hw.gpus.iter().any(|g| g.supports_cuda) {
+        out.push(WhisperBackend::Cuda);
+    }
+    if hw.gpus.iter().any(|g| g.supports_vulkan && (g.is_dedicated || g.shared_memory_mb >= 4_096)) {
+        out.push(WhisperBackend::Vulkan);
+    }
+    out
 }
 
 pub struct WhisperServerEngine {
     exe: PathBuf,
+    backend: WhisperBackend,
     child: Option<Child>,
     port: u16,
     loaded_path: Option<PathBuf>,
 }
 
 impl WhisperServerEngine {
-    pub fn new(exe: PathBuf) -> Self {
-        Self { exe, child: None, port: 0, loaded_path: None }
+    pub fn new(exe: PathBuf, backend: WhisperBackend) -> Self {
+        Self { exe, backend, child: None, port: 0, loaded_path: None }
     }
 }
 
@@ -193,7 +257,10 @@ fn parse_segments(body: &[u8], offset_ms: u64) -> Result<Vec<TranscriptSegment>,
 
 impl SttEngine for WhisperServerEngine {
     fn engine_id(&self) -> &'static str {
-        "whisper.cpp (CUDA)"
+        match self.backend {
+            WhisperBackend::Cuda => "whisper.cpp (CUDA)",
+            WhisperBackend::Vulkan => "whisper.cpp (Vulkan)",
+        }
     }
 
     fn is_loaded(&self) -> bool {
@@ -215,6 +282,7 @@ impl SttEngine for WhisperServerEngine {
             .arg("-m")
             .arg(model_path)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            // The GPU does the work; a few CPU threads only feed it.
             .args(["-t", "4"])
             .arg("-fa")
             .stdin(Stdio::null())
@@ -339,5 +407,45 @@ mod tests {
     #[test]
     fn dechunks_http_bodies() {
         assert_eq!(dechunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+    }
+}
+
+#[cfg(test)]
+mod live_server {
+    use super::*;
+
+    /// Runs the real engine path against an installed GPU build:
+    /// `WHISPER_GPU_MODELS=<models dir> WHISPER_GPU_MODEL=<ggml bin> cargo test --lib live_server -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs WHISPER_GPU_MODELS and WHISPER_GPU_MODEL"]
+    fn gpu_server_transcribes_fixture() {
+        let (Ok(dir), Ok(model)) = (std::env::var("WHISPER_GPU_MODELS"), std::env::var("WHISPER_GPU_MODEL")) else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let samples = crate::stt::whisper_engine::load_wav_as_16k_mono(&fixture).expect("fixture");
+        let options = TranscribeOptions { language: "es".into(), use_gpu: true, ..TranscribeOptions::default() };
+        for backend in WhisperBackend::all() {
+            let exe = server_exe(&dir, backend);
+            if !exe.is_file() {
+                println!("{backend:?}: no instalado");
+                continue;
+            }
+            let mut engine = WhisperServerEngine::new(exe, backend);
+            let t = Instant::now();
+            engine.load_model(Path::new(&model), true).expect("server starts");
+            let load = t.elapsed();
+            let t = Instant::now();
+            let segs = engine.transcribe_segment(&samples, 0, &options).expect("transcribes");
+            println!(
+                "{backend:?}: arranque {:.1}s · {} ms por fragmento · \"{}\"",
+                load.as_secs_f32(),
+                t.elapsed().as_millis(),
+                segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ")
+            );
+            assert!(!segs.is_empty(), "{backend:?} returned nothing");
+            engine.unload_model();
+        }
     }
 }

@@ -129,7 +129,9 @@ impl LocalLlmServer {
     }
 
     pub fn status(&self, models_dir: &Path) -> LocalLlmStatus {
-        let mut guard = match self.inner.lock() {
+        // Never wait: `ensure_running` holds this lock while a model loads (up to
+        // minutes), and the UI polls this from the main thread.
+        let mut guard = match self.inner.try_lock() {
             Ok(g) => g,
             Err(_) => {
                 return LocalLlmStatus {

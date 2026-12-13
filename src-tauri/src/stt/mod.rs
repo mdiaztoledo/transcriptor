@@ -82,14 +82,15 @@ pub fn create_engine_for_model(
 ) -> Result<Box<dyn SttEngine>, AppError> {
     let mut boxed: Box<dyn SttEngine> = match engine {
         ModelEngine::WhisperCpp => {
-            // NVIDIA runtime first (several times faster than the CPU); any failure to
-            // start it falls back to the in-process engine.
+            // GPU server first (several times faster than the CPU); any failure to
+            // start it falls back to the in-process CPU engine.
             if use_gpu {
-                if let Some(exe) = whisper_server::gpu_runtime() {
-                    let mut server = whisper_server::WhisperServerEngine::new(exe);
+                let preferred = whisper_server::gpu_preference();
+                if let Some((backend, exe)) = whisper_server::gpu_runtime(&preferred) {
+                    let mut server = whisper_server::WhisperServerEngine::new(exe, backend);
                     match server.load_model(model_path, true) {
                         Ok(()) => return Ok(Box::new(server)),
-                        Err(err) => tracing::warn!(error = %err, "Motor CUDA no disponible; se usa la CPU"),
+                        Err(err) => tracing::warn!(error = %err, ?backend, "Motor de gráfica no disponible; se usa la CPU"),
                     }
                 }
             }

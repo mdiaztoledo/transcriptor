@@ -296,6 +296,8 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
           set({ status, gaps, partials: next ? {} : get().partials });
         } catch (err) {
           set({ switchingModel: false, error: formatTauriError(err) });
+          // The backend may have changed the state before failing: show what it is now.
+          await get().refreshStatus();
         }
       },
 
