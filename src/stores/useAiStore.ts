@@ -226,6 +226,8 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
 
     try {
       const state = await getSessionAiState(sessionId, get().selectedProfileId);
+      // The user may have moved on to another session while this was loading.
+      if (get().selectedSessionId !== sessionId) return;
       const currentOutput = get().activeOutputId;
       const nextOutput =
         currentOutput && state.outputs.some((o) => o.id === currentOutput)
@@ -420,7 +422,12 @@ export const useAiStore = create<AiStoreState>((set, get) => ({
   stopActiveStream: async () => {
     const reqId = get().activeRequestId;
     if (!reqId) return;
-    await cancelAiStream(reqId);
+    try {
+      await cancelAiStream(reqId);
+    } catch {
+      // The request is already gone on the backend: nothing will end it, so free the UI.
+      set({ activeRequestId: null, activeStreamKind: null, activeTemplateTitle: null, streamingText: "" });
+    }
   },
 
   deleteOutputAction: async (outputId) => {

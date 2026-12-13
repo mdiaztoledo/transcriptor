@@ -298,8 +298,8 @@ pub async fn transcribe_pending_gaps(
 ) -> Result<GapTranscriptionResult, AppError> {
     use tauri::Emitter;
 
-    if state.live_pipeline.status().session_id.as_deref() == Some(session_id.as_str()) {
-        return Err(AppError::Stt("Esta sesión se está grabando ahora mismo.".to_string()));
+    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+        return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let (model_path, model_engine) =
         resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;
@@ -663,8 +663,8 @@ pub async fn retranscribe_session(
 ) -> Result<crate::db::sessions::SessionDetail, AppError> {
     use tauri::Emitter;
 
-    if state.live_pipeline.status().session_id.as_deref() == Some(session_id.as_str()) {
-        return Err(AppError::Stt("Esta sesión se está grabando ahora mismo.".to_string()));
+    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+        return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let (model_path, model_engine) =
         resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;

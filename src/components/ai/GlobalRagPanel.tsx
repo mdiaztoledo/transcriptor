@@ -102,10 +102,18 @@ function EmbeddingSettings({ onClose }: { onClose: () => void }) {
           className="btn btn-primary"
           onClick={() =>
             void saveSettingsAction({
-              input: { providerKind, baseUrl, model, profileId: null, chunkMaxChars: chunkMax, chunkOverlapChars: chunkOverlap },
+              input: {
+                providerKind,
+                baseUrl,
+                model,
+                // Keep the stored link to an AI profile instead of wiping it on every save.
+                profileId: embeddingSettings?.profileId ?? null,
+                chunkMaxChars: Math.max(200, chunkMax || 900),
+                chunkOverlapChars: Math.min(Math.max(0, chunkOverlap || 0), Math.floor(Math.max(200, chunkMax || 900) / 2)),
+              },
               apiKey: apiKey.trim() || null,
               clearApiKey: false,
-            }).then(onClose)
+            }).then((ok) => ok && onClose())
           }
         >
           Guardar

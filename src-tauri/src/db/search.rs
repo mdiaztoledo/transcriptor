@@ -432,7 +432,9 @@ impl Database {
             || filters.to_date.is_some();
 
         let requested_k = if has_filters {
-            (top_k.saturating_mul(8)).clamp(top_k, 500)
+            // `clamp` panics when min > max: keep both bounds ≤ 500.
+            let floor = top_k.min(500);
+            top_k.saturating_mul(8).clamp(floor, 500)
         } else {
             top_k.clamp(1, 100)
         };

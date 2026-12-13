@@ -462,7 +462,7 @@ pub async fn compress_sessions_audio(
     if let Some(ids) = session_ids.as_deref() {
         ensure_not_live(&state, ids)?;
     }
-    let live = state.live_pipeline.status().session_id;
+    let live = state.live_pipeline.busy_session_id();
     let (setting_format, setting_kbps) = crate::commands::stt::audio_format_setting(&state);
     let target = format.as_deref().map(AudioFormat::parse).unwrap_or(setting_format);
     let kbps = bitrate_kbps.unwrap_or(setting_kbps).clamp(8, 320);
@@ -626,7 +626,7 @@ pub async fn tag_sessions(
 /// Marks a session that was left "in progress" as finished.
 #[tauri::command]
 pub async fn finalize_stuck_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    if state.live_pipeline.status().session_id.as_deref() == Some(session_id.as_str()) {
+    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
         return Err(AppError::Stt(
             "Esta sesión se está grabando ahora mismo. Detén la grabación en la pantalla Grabar.".to_string(),
         ));
@@ -657,7 +657,7 @@ pub async fn get_maintenance_report(
 /// Closes every stuck session and moves empty ones to the trash.
 #[tauri::command]
 pub async fn run_library_maintenance(state: State<'_, AppState>) -> Result<BatchResult, AppError> {
-    let live_id = state.live_pipeline.status().session_id;
+    let live_id = state.live_pipeline.busy_session_id();
     let db_arc = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let mut db = lock_db(&db_arc)?;
@@ -676,10 +676,10 @@ pub async fn run_library_maintenance(state: State<'_, AppState>) -> Result<Batch
 }
 
 fn ensure_not_live(state: &AppState, ids: &[String]) -> Result<(), AppError> {
-    if let Some(live) = state.live_pipeline.status().session_id {
+    if let Some(live) = state.live_pipeline.busy_session_id() {
         if ids.contains(&live) {
             return Err(AppError::Stt(
-                "Una de las sesiones se está grabando ahora mismo. Detén la grabación primero.".to_string(),
+                "Una de las sesiones se está grabando o terminando de transcribir. Espera a que acabe.".to_string(),
             ));
         }
     }

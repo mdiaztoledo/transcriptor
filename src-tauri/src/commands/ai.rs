@@ -676,6 +676,8 @@ pub(crate) async fn resolve_runtime_profile(
     .map_err(|err| AppError::Ai(format!("No se pudo arrancar la IA local ({err}).")))??;
     profile.base_url = base_url;
     profile.provider_kind = "custom".to_string();
+    // Prompts are budgeted from this value: it must be the server's real context.
+    profile.context_window = ctx;
     Ok((profile, None))
 }
 
@@ -746,11 +748,10 @@ fn language_name(code: &str) -> &str {
 async fn complete(
     kind: ProviderKind,
     req: ChatRequest,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<String, AppError> {
     let provider = provider_for_kind(kind);
-    provider
-        .stream_chat(req, Arc::new(std::sync::atomic::AtomicBool::new(false)), Box::new(|_| {}))
-        .await
+    provider.stream_chat(req, cancel, Box::new(|_| {})).await
 }
 
 /// One transcript line to translate: its time, optional speaker and text.
@@ -886,7 +887,7 @@ pub async fn translate_session(
                 max_tokens: profile.max_tokens.max(2048),
                 timeout_secs: profile.timeout_secs,
             };
-            match complete(kind, req).await {
+            match complete(kind, req, Arc::clone(&cancel_flag)).await {
                 Ok(answer) => {
                     let parsed = parse_numbered_translation(&answer, to - from);
                     for (i, t) in parsed.into_iter().enumerate() {
@@ -909,6 +910,15 @@ pub async fn translate_session(
             }
         }
         streams.remove(&request_id);
+        if cancel_flag.load(Ordering::Acquire) {
+            // Cancelled: a document with half the lines still untranslated would be
+            // misleading, so nothing is saved.
+            let _ = app.emit(
+                "ai:stream-error",
+                AiStreamErrorEvent { request_id, session_id, message: "Traducción cancelada.".to_string() },
+            );
+            return;
+        }
         if let Some(err) = failure {
             let _ = app.emit(
                 "ai:stream-error",

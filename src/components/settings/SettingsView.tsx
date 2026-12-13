@@ -82,6 +82,11 @@ function toForm(s: AppSettingsRecord): SaveAppSettingsInput {
   };
 }
 
+/** "1 grabación convertida" / "3 grabaciones convertidas". */
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 const AUDIO_FORMATS: {
   value: string;
   label: string;
@@ -134,11 +139,13 @@ function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string)
     <input
       readOnly
       className={`input w-48 text-center font-mono text-xs ${recording ? "border-accent-500 ring-2 ring-accent-500/20" : ""}`}
-      value={recording ? "Pulsa la combinación…" : value || "Desactivado"}
+      value={recording ? "Pulsa la combinación (Esc cancela)" : value || "Desactivado"}
       onFocus={() => setRecording(true)}
       onBlur={() => setRecording(false)}
       onKeyDown={(e) => {
         if (!recording) return;
+        // Tab moves on to the next field as usual (no keyboard trap).
+        if (e.key === "Tab") return;
         e.preventDefault();
         const el = e.target as HTMLInputElement;
         if (e.key === "Escape") return el.blur();
@@ -246,6 +253,7 @@ function AudioFormatSection({
   form,
   setForm,
   savedAudioFormat,
+  disabled = false,
   onMessage,
   onDone,
 }: {
@@ -253,6 +261,8 @@ function AudioFormatSection({
   setForm: (f: SaveAppSettingsInput) => void;
   /** The format and bitrate currently saved in the database (not the unsaved form). */
   savedAudioFormat: { format: string; kbps: number };
+  /** Settings could not be read: the saved format above is only a default. */
+  disabled?: boolean;
   onMessage: (notice: string | null, error: string | null) => void;
   onDone: () => void;
 }) {
@@ -260,6 +270,7 @@ function AudioFormatSection({
   const current = AUDIO_FORMATS.find((f) => f.value === form.audioFormat) ?? AUDIO_FORMATS[0];
 
   const compressAll = async () => {
+    if (disabled) return;
     // Re-encodes every recording, archived ones included: only with the saved settings.
     if (!window.confirm("Se convertirán todas las grabaciones guardadas al formato de Ajustes. Los originales van a la Papelera de Windows. ¿Continuar?")) return;
     setCompressing(true);
@@ -267,9 +278,9 @@ function AudioFormatSection({
       const r = await compressSessionsAudio({ format: savedAudioFormat.format, bitrateKbps: savedAudioFormat.kbps });
       onMessage(
         r.converted > 0
-          ? `${r.converted} grabaciones convertidas: de ${formatBytes(r.bytesBefore)} a ${formatBytes(r.bytesAfter)}.${r.failed ? ` ${r.failed} no se pudieron convertir y se dejaron como estaban.` : ""}`
+          ? `${plural(r.converted, "grabación convertida", "grabaciones convertidas")}: de ${formatBytes(r.bytesBefore)} a ${formatBytes(r.bytesAfter)}.${r.failed ? ` ${plural(r.failed, "no se pudo convertir y se dejó", "no se pudieron convertir y se dejaron")} como estaba${r.failed === 1 ? "" : "n"}.` : ""}`
           : r.failed > 0
-            ? `No se pudo convertir ${r.failed} grabaciones; se dejaron como estaban.`
+            ? `${plural(r.failed, "grabación no se pudo convertir; se dejó", "grabaciones no se pudieron convertir; se dejaron")} como estaba${r.failed === 1 ? "" : "n"}.`
             : "No había grabaciones que convertir.",
         null
       );
@@ -318,7 +329,7 @@ function AudioFormatSection({
         title="Convertir las grabaciones que ya tienes"
         description="Pasa todas las grabaciones guardadas (por ejemplo los WAV antiguos) al formato que tienes guardado. Los originales van a la Papelera de Windows tras comprobar el nuevo archivo. Los cambios sin guardar no se aplican."
       >
-        <button type="button" className="btn" disabled={compressing} onClick={() => void compressAll()}>
+        <button type="button" className="btn" disabled={compressing || disabled} onClick={() => void compressAll()}>
           {compressing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <HardDrive className="h-3.5 w-3.5" />}
           Convertir ahora
         </button>
@@ -331,12 +342,15 @@ function StorageTab({
   form,
   setForm,
   saved,
+  loadFailed,
   onMessage,
 }: {
   form: SaveAppSettingsInput;
   setForm: (f: SaveAppSettingsInput) => void;
   /** The last saved settings (the form may hold unsaved edits). */
   saved: SaveAppSettingsInput;
+  /** Settings could not be read: `saved` holds defaults, not the user's policy. */
+  loadFailed: boolean;
   onMessage: (notice: string | null, error: string | null) => void;
 }) {
   const [stats, setStats] = useState<AudioRetentionReport | null>(null);
@@ -376,15 +390,19 @@ function StorageTab({
     }
   };
 
+  // Deletes audio by the SAVED policy only: never saves the form behind the user's back.
+  const retentionDirty =
+    form.audioRetentionPolicy !== saved.audioRetentionPolicy || form.audioRetentionDays !== saved.audioRetentionDays;
   const cleanNow = async () => {
+    if (loadFailed) return;
+    if (!window.confirm(`Se borrará el audio de las sesiones con más de ${saved.audioRetentionDays} días. La transcripción, las notas y los documentos se conservan. ¿Continuar?`)) return;
     setCleaning(true);
     try {
-      await saveAppSettings(form);
       const report = await runAudioRetentionNow();
       setStats(report);
       onMessage(
         report.filesRemoved > 0
-          ? `Se borraron ${report.filesRemoved} audios (${formatBytes(report.bytesFreed)}). Las transcripciones se conservan.`
+          ? `${report.filesRemoved === 1 ? "Se borró 1 audio" : `Se borraron ${report.filesRemoved} audios`} (${formatBytes(report.bytesFreed)}). Las transcripciones se conservan.`
           : "No hay audios antiguos que borrar con la política actual.",
         null
       );
@@ -468,6 +486,7 @@ function StorageTab({
         form={form}
         setForm={setForm}
         savedAudioFormat={{ format: saved.audioFormat, kbps: saved.audioBitrateKbps }}
+        disabled={loadFailed}
         onMessage={onMessage}
         onDone={refresh}
       />
@@ -497,8 +516,16 @@ function StorageTab({
             </div>
           </Row>
         )}
-        <Row title="Aplicar ahora" description="Borra ya los audios que cumplen la política.">
-          <button type="button" className="btn" disabled={cleaning || form.audioRetentionPolicy === "keep_forever"} onClick={() => void cleanNow()}>
+        <Row
+          title="Aplicar ahora"
+          description={retentionDirty ? "Guarda primero los cambios de la política." : "Borra ya los audios que cumplen la política guardada."}
+        >
+          <button
+            type="button"
+            className="btn"
+            disabled={cleaning || loadFailed || retentionDirty || saved.audioRetentionPolicy === "keep_forever"}
+            onClick={() => void cleanNow()}
+          >
             {cleaning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
             Limpiar
           </button>
@@ -612,6 +639,8 @@ export function SettingsView() {
   const [form, setForm] = useState<SaveAppSettingsInput>(DEFAULT_FORM);
   const [saved, setSaved] = useState<SaveAppSettingsInput>(DEFAULT_FORM);
   const [loading, setLoading] = useState(true);
+  /** Settings could not be read: saving now would replace them with defaults. */
+  const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -625,7 +654,11 @@ export function SettingsView() {
         setForm(f);
         setSaved(f);
       })
-      .catch((err) => alive && setError(formatTauriError(err)))
+      .catch((err) => {
+        if (!alive) return;
+        setLoadFailed(true);
+        setError(`No se pudieron leer los ajustes: ${formatTauriError(err)}. No se puede guardar hasta que se lean bien (reinicia la aplicación).`);
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -635,6 +668,7 @@ export function SettingsView() {
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
 
   const save = async () => {
+    if (loadFailed) return;
     setSaving(true);
     setError(null);
     try {
@@ -668,7 +702,7 @@ export function SettingsView() {
         title="Ajustes"
         actions={
           settingsTab !== "system" && (
-            <button type="button" className="btn btn-primary" disabled={!dirty || saving} onClick={() => void save()}>
+            <button type="button" className="btn btn-primary" disabled={!dirty || saving || loadFailed} onClick={() => void save()}>
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {dirty ? "Guardar cambios" : "Guardado"}
             </button>
@@ -742,7 +776,7 @@ export function SettingsView() {
               ))}
             </section>
           ) : settingsTab === "storage" ? (
-            <StorageTab form={form} setForm={setForm} saved={saved} onMessage={onMessage} />
+            <StorageTab form={form} setForm={setForm} saved={saved} loadFailed={loadFailed} onMessage={onMessage} />
           ) : settingsTab === "maintenance" ? (
             <MaintenanceTab form={form} setForm={setForm} onMessage={onMessage} />
           ) : systemStatus ? (

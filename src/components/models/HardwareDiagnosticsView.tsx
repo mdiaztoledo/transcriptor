@@ -54,7 +54,11 @@ export function HardwareDiagnosticsView({
           <Stat label="Procesador" value={hw.cpu.brand} sub={`${hw.cpu.physicalCores} núcleos, ${hw.cpu.logicalCores} hilos${hw.cpu.hasAvx2 ? ", AVX2" : ""}`} />
           <Stat label="Memoria" value={formatMemoryMb(hw.totalRamMb)} sub={`${formatMemoryMb(hw.availableRamMb)} libres`} />
           <Stat label="Gráfica" value={gpu?.name ?? "No detectada"} sub={gpu ? `${formatMemoryMb(gpu.vramMb)} de VRAM` : undefined} />
-          <Stat label="Aceleración" value={BACKEND_LABEL[hw.recommendedBackend]} sub={`Disponibles: ${hw.availableBackends.map((b) => BACKEND_LABEL[b]).join(", ")}`} />
+          <Stat
+            label="Aceleración"
+            value={BACKEND_LABEL[hw.recommendedBackend] ?? "CPU"}
+            sub={`Disponibles: ${hw.availableBackends.map((b) => BACKEND_LABEL[b] ?? b).join(", ")}`}
+          />
         </div>
       </section>
 

@@ -369,7 +369,11 @@ function SessionAssistant() {
   };
 
   const copy = async (id: string, text: string) => {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return; // the clipboard can be locked by another app: just do not claim "copied"
+    }
     setCopied(id);
     setTimeout(() => setCopied(null), 1500);
   };
@@ -548,7 +552,7 @@ function SessionAssistant() {
             )}
           </div>
           <ChatComposer
-            disabled={!selectedSessionId || !selectedProfileId || noText}
+            disabled={!selectedSessionId || !selectedProfileId || noText || (busy && !streamingChat)}
             busy={streamingChat}
             placeholder="Escribe tu pregunta (Mayús + Intro para salto de línea)"
             onSend={(t) => void sendChatMessage(t)}

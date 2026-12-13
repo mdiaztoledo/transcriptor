@@ -48,7 +48,7 @@ interface RagStoreState {
     input: SaveEmbeddingSettingsInput;
     apiKey?: string | null;
     clearApiKey?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   reindexAllAction: (forceReset?: boolean) => Promise<void>;
   indexSessionAction: (sessionId: string) => Promise<void>;
 
@@ -116,8 +116,10 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
         embeddingSettings,
         notice: "Configuración de embeddings guardada correctamente.",
       });
+      return true;
     } catch (err) {
       set({ error: formatTauriError(err) });
+      return false;
     }
   },
 
@@ -125,10 +127,17 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
     set({ reindexing: true, reindexProgress: null, error: null });
     try {
       const indexStats = await reindexAllSessions(forceReset);
+      // The backend keeps going when single sessions fail and reports them in the
+      // last progress event: show that instead of a plain "completed".
+      const last = get().reindexProgress;
+      const partial = last?.status === "error" && last.current >= last.total ? last.error : null;
       set({
         reindexing: false,
         indexStats,
-        notice: `Re-indexación completada: ${indexStats.indexedSessions} sesiones (${indexStats.totalChunks} fragmentos, ${indexStats.embeddingDim}D).`,
+        notice: partial
+          ? null
+          : `Re-indexación completada: ${indexStats.indexedSessions} sesiones (${indexStats.totalChunks} fragmentos, ${indexStats.embeddingDim}D).`,
+        error: partial ? `Re-indexación terminada con avisos: ${partial}` : null,
       });
     } catch (err) {
       set({ reindexing: false, error: formatTauriError(err) });

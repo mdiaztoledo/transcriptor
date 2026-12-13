@@ -184,8 +184,11 @@ pub async fn download_entry_to_dir(
     let mut existing_bytes = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
 
     let client = reqwest::Client::builder()
-        .user_agent("Transcriptor/0.1.0")
+        .user_agent("Transcriptor")
         .connect_timeout(Duration::from_secs(20))
+        // No data for 60 s means a dead connection: fail (the download can be resumed)
+        // instead of hanging forever with pause/cancel unanswered.
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|err| {
             AppError::Network(format!("No se pudo inicializar el cliente HTTP ({err})."))
@@ -411,8 +414,29 @@ pub async fn download_entry_to_dir(
                 let staging = zip_dest.with_extension("extracting");
                 let _ = std::fs::remove_dir_all(&staging);
                 crate::ai::local_llm::extract_zip_safe(&part_clone, &staging)?;
-                let _ = std::fs::remove_dir_all(&zip_dest);
-                std::fs::rename(&staging, &zip_dest)?;
+                if zip_dest.exists() {
+                    // Move the old engine aside whole and swap the new one in; if the
+                    // swap fails, the old engine is put back. (The caller has already
+                    // stopped any server running from it.) Deleting file by file could
+                    // leave half an engine behind when something is locked.
+                    let old = zip_dest.with_extension("old");
+                    let _ = std::fs::remove_dir_all(&old);
+                    if let Err(err) = std::fs::rename(&zip_dest, &old) {
+                        let _ = std::fs::remove_dir_all(&staging);
+                        return Err(AppError::Model(format!(
+                            "No se pudo reemplazar el motor ({err}). Cierra Transcriptor y vuelve a intentarlo."
+                        )));
+                    }
+                    if let Err(err) = std::fs::rename(&staging, &zip_dest) {
+                        let _ = std::fs::rename(&old, &zip_dest);
+                        return Err(err.into());
+                    }
+                    // A server that somehow still runs keeps `old` partly locked: leaving
+                    // the leftovers is harmless, the next replace cleans them.
+                    let _ = std::fs::remove_dir_all(&old);
+                } else {
+                    std::fs::rename(&staging, &zip_dest)?;
+                }
                 Ok(())
             } else {
                 extract_tar_bz2_safe(&part_clone, &models_clone)
@@ -488,6 +512,7 @@ async fn install_cuda_runtime_dlls(runtime_dir: &Path, app: Option<&AppHandle>, 
     let client = reqwest::Client::builder()
         .user_agent("Transcriptor")
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|err| AppError::Network(format!("No se pudo inicializar el cliente HTTP ({err}).")))?;
     let resp = client
@@ -562,8 +587,11 @@ async fn ensure_auxiliary_files(
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("Transcriptor/0.1.0")
+        .user_agent("Transcriptor")
         .connect_timeout(Duration::from_secs(20))
+        // No data for 60 s means a dead connection: fail (the download can be resumed)
+        // instead of hanging forever with pause/cancel unanswered.
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|err| {
             AppError::Network(format!("No se pudo inicializar descarga de tokenizer ({err})."))

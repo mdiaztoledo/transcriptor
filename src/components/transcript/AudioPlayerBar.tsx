@@ -66,7 +66,13 @@ export function AudioPlayerBar({
     if (!src) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.closest("input, textarea, select, [contenteditable]") || target.isContentEditable)) return;
+      // Fields, and anything Space already activates (buttons, links, tabs).
+      if (
+        target &&
+        (target.closest("input, textarea, select, [contenteditable], button, a, [role=button], [role=tab], [role=checkbox]") ||
+          target.isContentEditable)
+      )
+        return;
       if (e.code === "Space") {
         e.preventDefault();
         void toggle();

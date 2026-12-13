@@ -36,6 +36,16 @@ pub async fn download_model(
     let models_dir = state.models_dir.clone();
     let registry_path = state.registry_path.clone();
 
+    // Re-downloading an engine replaces its folder: make sure no server runs from it.
+    // The local AI server is simply restarted on the next question.
+    if crate::models::catalog::find_catalog_entry(&model_id)
+        .map(|e| e.engine == crate::models::ModelEngine::LlamaRuntime)
+        .unwrap_or(false)
+    {
+        let server = Arc::clone(&state.local_llm);
+        let _ = tokio::task::spawn_blocking(move || server.stop()).await;
+    }
+
     downloader
         .download_model(&model_id, &models_dir, &registry_path, Some(app))
         .await?;

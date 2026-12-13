@@ -247,7 +247,7 @@ export function AiProfilesPanel() {
                 </div>
               </div>
               <p className="mt-1 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                {p.providerKind} · {p.model || "sin modelo"}
+                {PROVIDER_OPTIONS.find((o) => o.id === p.providerKind)?.label ?? p.providerKind} · {p.model || "sin modelo"}
               </p>
               <p className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
                 {p.baseUrl}
@@ -270,7 +270,7 @@ export function AiProfilesPanel() {
           </div>
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
             <ShieldCheck className="h-3.5 w-3.5" />
-            Almacén DPAPI
+            Cifrado por Windows
           </span>
         </div>
 

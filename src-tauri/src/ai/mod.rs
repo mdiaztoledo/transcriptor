@@ -472,7 +472,9 @@ pub fn build_session_context(
     tail.reverse();
     let mut kept = head.join("\n");
     if kept.is_empty() {
-        kept = full.chars().take(max_chars).collect();
+        // The first line alone is longer than the head budget: cut it there, so head
+        // plus tail never exceed the overall budget.
+        kept = full.chars().take(head_budget).collect();
     }
     kept.push_str("\n\n[... parte central de la transcripción omitida por longitud ...]\n\n");
     kept.push_str(&tail.join("\n"));

@@ -32,11 +32,21 @@ struct GeminiModelEntry {
 struct GeminiStreamChunk {
     #[serde(default)]
     candidates: Vec<GeminiCandidate>,
+    #[serde(default, rename = "promptFeedback")]
+    prompt_feedback: Option<GeminiPromptFeedback>,
+}
+
+#[derive(Deserialize)]
+struct GeminiPromptFeedback {
+    #[serde(default, rename = "blockReason")]
+    block_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct GeminiCandidate {
     content: Option<GeminiContent>,
+    #[serde(default, rename = "finishReason")]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,8 +191,22 @@ impl LlmProvider for GeminiProvider {
             if trimmed.is_empty() || trimmed == "[DONE]" {
                 return Ok(trimmed != "[DONE]");
             }
+            // Errors mid-stream and blocked prompts arrive as data, not as HTTP status.
+            if let Some(msg) = crate::ai::sse_error_message(_event_name, trimmed) {
+                return Err(AppError::Ai(format!("Google Gemini devolvió un error: {msg}")));
+            }
             if let Ok(chunk) = serde_json::from_str::<GeminiStreamChunk>(trimmed) {
+                if let Some(reason) = chunk.prompt_feedback.as_ref().and_then(|f| f.block_reason.as_deref()) {
+                    return Err(AppError::Ai(format!(
+                        "Google Gemini ha bloqueado la petición ({reason}). Reformula el texto o usa otro proveedor."
+                    )));
+                }
                 for cand in chunk.candidates {
+                    if cand.finish_reason.as_deref() == Some("SAFETY") {
+                        return Err(AppError::Ai(
+                            "Google Gemini ha cortado la respuesta por seguridad. Reformula la pregunta o usa otro proveedor.".to_string(),
+                        ));
+                    }
                     if let Some(content) = cand.content {
                         for part in content.parts {
                             if let Some(text) = part.text {

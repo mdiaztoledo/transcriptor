@@ -16,7 +16,6 @@ use crate::db::rag::{
     SaveEmbeddingSettingsInput,
 };
 use crate::db::search::SearchFilters;
-use crate::db::sessions::SessionFilter;
 use crate::error::AppError;
 use crate::security::keyring as secret_store;
 
@@ -138,10 +137,8 @@ pub async fn reindex_all_sessions(
             .lock()
             .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
         let settings = db.get_embedding_settings()?;
-        let sessions = db.list_sessions(&SessionFilter {
-            limit: Some(1000),
-            ..Default::default()
-        })?;
+        // Every session with text, not just the first page of the list.
+        let sessions = db.all_indexable_sessions()?;
         (settings, sessions)
     };
 
@@ -168,6 +165,9 @@ pub async fn reindex_all_sessions(
     }
 
     let mut total_chunks_indexed = 0_usize;
+    // One failing session (a network blip, an odd transcript) must not leave the rest
+    // of a freshly wiped index empty: report it and carry on with the others.
+    let mut failed: Vec<String> = Vec::new();
 
     for (idx, sess) in sessions.iter().enumerate() {
         let _ = app.emit(
@@ -175,7 +175,7 @@ pub async fn reindex_all_sessions(
             RagReindexProgressEvent {
                 current: idx,
                 total,
-                session_title: sess.title.clone(),
+                session_title: sess.1.clone(),
                 chunks_indexed: total_chunks_indexed,
                 status: "running".to_string(),
                 error: None,
@@ -184,7 +184,7 @@ pub async fn reindex_all_sessions(
 
         let (chunks_cnt, _dim) = match index_session_with_provider(
             &db_arc,
-            &sess.id,
+            &sess.0,
             provider.as_ref(),
             settings.chunk_max_chars,
             settings.chunk_overlap_chars,
@@ -199,13 +199,14 @@ pub async fn reindex_all_sessions(
                     RagReindexProgressEvent {
                         current: idx,
                         total,
-                        session_title: sess.title.clone(),
+                        session_title: sess.1.clone(),
                         chunks_indexed: total_chunks_indexed,
                         status: "error".to_string(),
                         error: Some(err.to_string()),
                     },
                 );
-                return Err(err);
+                failed.push(format!("{}: {err}", sess.1));
+                continue;
             }
         };
 
@@ -219,8 +220,14 @@ pub async fn reindex_all_sessions(
             total,
             session_title: String::new(),
             chunks_indexed: total_chunks_indexed,
-            status: "completed".to_string(),
-            error: None,
+            status: if failed.is_empty() { "completed".to_string() } else { "error".to_string() },
+            error: (!failed.is_empty()).then(|| {
+                format!(
+                    "{} de {total} sesiones no se pudieron indexar (las demás sí): {}",
+                    failed.len(),
+                    failed.iter().take(5).cloned().collect::<Vec<_>>().join(" · ")
+                )
+            }),
         },
     );
 

@@ -1,5 +1,43 @@
 # Cambios
 
+## 0.6.4
+
+Tercera revisión (regresiones de los cambios anteriores).
+
+- **Un hueco largo en la grabación** (equipo suspendido varias horas) se escribe como silencio sin reservar memoria:
+  probado con 3 h, que antes pedían 660 MB.
+- **Una sesión no se puede borrar, convertir ni volver a transcribir mientras termina de guardarse su
+  transcripción**, no solo mientras graba.
+- Los botones «Limpiar» y «Convertir ahora» no actúan si no se pudieron leer los ajustes (usarían valores por
+  defecto en vez de los tuyos).
+- La reindexación que termina con sesiones fallidas lo dice, en lugar de mostrarse como «completada».
+- Al reinstalar un motor de IA local se detiene antes el servidor y el cambio de carpeta es atómico (si falla, se
+  restaura el motor anterior).
+- Si tras un cambio de modelo fallido no queda ningún modelo cargado, el estado lo indica.
+- Iniciar una grabación sigue adelante aunque no se pueda detener la captura de niveles previa.
+
+## 0.6.3
+
+Segunda revisión completa (asistente de IA, exportación, búsqueda, ajustes y descargas).
+
+- **Asistente de IA local**: el texto que se envía se ajusta al contexto real del motor local (antes podía pasarse y
+  cortarse). Una primera línea muy larga ya no hace que se envíe más texto del previsto.
+- **Cancelar una traducción** la detiene de verdad y no guarda un documento a medio traducir.
+- **Google Gemini**: si bloquea una petición o corta la respuesta, se muestra el motivo en vez de una respuesta vacía.
+- **Reindexar la biblioteca** cubre todas las sesiones (antes, solo las 1000 primeras) y, si una falla, sigue con
+  las demás e informa de cuáles.
+- **Subtítulos SRT/VTT**: sin entradas vacías, numeración correcta y sin cortes por líneas en blanco.
+- **Descargas**: una conexión que se queda colgada falla al minuto (y se puede reanudar) en vez de bloquearse; no se
+  reemplaza un motor mientras está en uso.
+- **Ajustes**: si no se pueden leer, ya no se pueden guardar valores por defecto encima de los tuyos. «Limpiar»
+  pide confirmación y usa la política guardada. El campo de atajos ya no atrapa el tabulador.
+- **Reproductor**: la barra espaciadora ya no se apropia de los botones con foco.
+- **Asistente**: al cambiar rápido de sesión no se mezclan sus documentos; «Detener» siempre libera la pantalla; no
+  se pierde una pregunta escrita mientras se genera otra cosa.
+- Al cambiar de modelo con la transcripción parada, si no queda ningún modelo cargado se avisa en vez de no
+  transcribir nada.
+- Pequeñas correcciones de texto (plurales, nombres de proveedor, ruta de ejemplo).
+
 ## 0.6.2
 
 Robustez de la grabación (probada con cierres forzados reales) y correcciones.

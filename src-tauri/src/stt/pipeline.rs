@@ -265,6 +265,9 @@ struct ActiveLivePipeline {
 pub struct LivePipelineManager {
     active: Mutex<Option<ActiveLivePipeline>>,
     last_segments: Mutex<Vec<LiveFinalEvent>>,
+    /// Session whose recording stopped but whose transcription queue is still being
+    /// written. It must stay protected (no delete, convert, retranscribe) until done.
+    draining: Mutex<Option<String>>,
 }
 
 impl Default for LivePipelineManager {
@@ -278,7 +281,16 @@ impl LivePipelineManager {
         Self {
             active: Mutex::new(None),
             last_segments: Mutex::new(Vec::new()),
+            draining: Mutex::new(None),
         }
+    }
+
+    /// The session that must not be touched: the one recording, or the one whose
+    /// transcription is still being saved after it stopped.
+    pub fn busy_session_id(&self) -> Option<String> {
+        self.status()
+            .session_id
+            .or_else(|| self.draining.lock().ok().and_then(|g| g.clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -429,11 +441,19 @@ impl LivePipelineManager {
         let Some(pipeline) = guard.as_mut() else {
             return Err(AppError::Stt("La grabación terminó mientras se cargaba el modelo.".to_string()));
         };
-        let engine_id = outcome.map_err(|err| {
-            AppError::Stt(format!(
-                "No se pudo cargar ese modelo ({err}). Sigue el anterior; la transcripción continúa parada y el audio se sigue grabando."
-            ))
-        })?;
+        let engine_id = match outcome {
+            Ok(id) => id,
+            Err(err) => {
+                // When even the previous model could not be reloaded, nothing is loaded:
+                // the status must say so instead of naming a model that is gone.
+                if err.contains("no hay ningún modelo cargado") {
+                    pipeline.engine_id = "sin modelo".to_string();
+                }
+                return Err(AppError::Stt(format!(
+                    "No se pudo cargar ese modelo ({err}). La transcripción continúa parada y el audio se sigue grabando."
+                )));
+            }
+        };
         if let Some(id) = model_id {
             pipeline.model_id = id;
         }
@@ -560,9 +580,16 @@ impl LivePipelineManager {
             }
         }
 
-        // Finals still queued are transcribed and saved as the thread drains.
+        // Finals still queued are transcribed and saved as the thread drains; the
+        // session stays protected meanwhile.
+        if let Ok(mut d) = self.draining.lock() {
+            *d = pipeline.session_id.clone();
+        }
         if let Some(handle) = pipeline.stt_handle.take() {
             let _ = handle.join();
+        }
+        if let Ok(mut d) = self.draining.lock() {
+            *d = None;
         }
 
         let segments = pipeline
@@ -1300,6 +1327,9 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
     let mut write_until = |mix: &mut VecDeque<f32>, base: &mut u64, upto: u64| -> bool {
         while *base < upto {
             let n = usize::try_from((upto - *base).min(block_len)).unwrap_or(0);
+            if n == 0 {
+                return false; // cannot make progress: never spin
+            }
             let block: Vec<f32> = (0..n).map(|_| mix.pop_front().unwrap_or(0.0)).collect();
             if let Err(err) = sink.write(&block) {
                 warn!(error = %err, "No se pudo escribir el audio de la sesión (¿disco lleno?)");
@@ -1319,9 +1349,23 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
 
     while let Ok(chunk) = rx.recv() {
         let idx = usize::from(chunk.channel == AudioChannel::Loopback);
-        let start = chunk.start_sample.max(base);
-        let skip = (start - chunk.start_sample) as usize;
         let end = chunk.start_sample + chunk.samples.len() as u64;
+        // A chunk far ahead of everything written (a suspended PC, a stalled device):
+        // the hole is silence and nothing else can land in it, so write it out now in
+        // 1 s blocks instead of allocating hours of samples in `mix`.
+        let buffered_until = base + mix.len() as u64;
+        if chunk.start_sample > buffered_until + WRITER_MAX_LAG_SAMPLES {
+            let fill_to = chunk.start_sample - WRITER_MAX_LAG_SAMPLES;
+            // Everything already buffered goes first, then silence up to `fill_to`.
+            if !write_until(&mut mix, &mut base, fill_to) {
+                write_ok = false;
+                break;
+            }
+            reached[0] = reached[0].max(base);
+            reached[1] = reached[1].max(base);
+        }
+        let start = chunk.start_sample.max(base);
+        let skip = usize::try_from(start - chunk.start_sample).unwrap_or(usize::MAX);
         let needed = usize::try_from(end.saturating_sub(base)).unwrap_or(0);
         if mix.len() < needed {
             mix.resize(needed, 0.0);
@@ -1376,6 +1420,11 @@ fn reconfigure_engine(
     cmd: SttReconfigure,
 ) {
     let result = match cmd.load {
+        // Changing only the language needs a loaded model: a null engine would accept
+        // it and then transcribe nothing, silently.
+        None if engine.engine_id() == "solo-audio" && !loaded.1.as_os_str().is_empty() => {
+            Err("no hay ningún modelo cargado: elige un modelo de transcripción".to_string())
+        }
         None => Ok(engine.engine_id()),
         Some((kind, path, use_gpu)) => {
             engine.unload_model();
@@ -1390,10 +1439,19 @@ fn reconfigure_engine(
                 Err(err) => {
                     warn!(error = %err, "No se pudo cargar el nuevo modelo; se recupera el anterior");
                     match create_engine_for_model(loaded.0, &loaded.1, loaded.2) {
-                        Ok(previous) => *engine = previous,
-                        Err(err2) => warn!(error = %err2, "Tampoco se pudo recuperar el modelo anterior"),
+                        Ok(previous) => {
+                            *engine = previous;
+                            Err(err.to_string())
+                        }
+                        Err(err2) => {
+                            // Both failed: no model is loaded. Say so plainly; the audio is
+                            // still being recorded and the stretch stays pending.
+                            warn!(error = %err2, "Tampoco se pudo recuperar el modelo anterior");
+                            Err(format!(
+                                "{err}. Tampoco se pudo volver a cargar el modelo anterior ({err2}): no hay ningún modelo cargado. Prueba con otro modelo"
+                            ))
+                        }
                     }
-                    Err(err.to_string())
                 }
             }
         }
@@ -1690,6 +1748,19 @@ mod tests {
         assert_eq!(options.language, "fr");
     }
 
+    #[test]
+    fn language_change_without_a_loaded_model_is_refused() {
+        // A real model was configured (non-empty path) but the engine is the null one:
+        // the state after a failed swap whose rollback also failed.
+        let mut engine: Box<dyn SttEngine> = Box::new(NullEngine);
+        let mut loaded = (ModelEngine::WhisperCpp, PathBuf::from("C:/models/x.bin"), false);
+        let mut options = TranscribeOptions::default();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        reconfigure_engine(&mut engine, &mut loaded, &mut options, SttReconfigure { load: None, language: "en".to_string(), reply: tx });
+        assert!(rx.recv().expect("reply").is_err());
+        assert_eq!(options.language, "es");
+    }
+
     /// Records 6 s through the real pipeline (record-only, no STT model), stops it and
     /// checks what matters most: the session is closed, linked to its audio, and the
     /// file holds the whole recording.
@@ -1848,6 +1919,39 @@ mod tests {
         drop(tx);
         assert!(!run_audio_writer_thread(rx, &out, [true, false]), "a file that cannot be created must be reported");
         let _ = std::fs::remove_file(blocker);
+    }
+
+    /// A 3 h hole (a suspended PC) must not be held in memory: the writer flushes it as
+    /// silence in blocks. Peak memory is read from Windows to prove it.
+    #[test]
+    fn writer_keeps_memory_flat_across_a_three_hour_gap() {
+        use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let peak_mb = || {
+            let mut c = PROCESS_MEMORY_COUNTERS::default();
+            // SAFETY: valid pseudo-handle and a correctly sized, writable struct.
+            unsafe {
+                let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut c, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+            }
+            c.PeakWorkingSetSize / (1024 * 1024)
+        };
+        let dir = std::env::temp_dir().join(format!("transcriptor_gap3h_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("g.wav");
+        let out = AudioOutput { path: path.clone(), format: crate::audio::codec::AudioFormat::Wav, bitrate_kbps: 0 };
+        let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
+        tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: 0, samples: vec![0.2; 1600] }).expect("send");
+        let later = 16_000 * 3 * 3600;
+        tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: later, samples: vec![0.2; 1600] }).expect("send");
+        drop(tx);
+        let before = peak_mb();
+        assert!(run_audio_writer_thread(rx, &out, [true, false]));
+        let growth = peak_mb().saturating_sub(before);
+        // The file is ~330 MB of silence on disk; memory must stay far below that.
+        assert!(growth < 100, "peak memory grew by {growth} MB writing a 3 h gap");
+        let n = hound::WavReader::open(&path).expect("wav").duration() as u64;
+        assert_eq!(n, later + 1600);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -445,15 +445,29 @@ fn render_json(detail: &SessionDetail, opts: &ExportOptions) -> Result<String, A
 fn subtitle_line(seg: &crate::db::sessions::SegmentRecord, opts: &ExportOptions) -> (String, Option<String>) {
     let speaker = seg.speaker_label.trim();
     let speaker = (opts.include_speakers && !speaker.is_empty()).then(|| speaker.to_string());
-    (seg.text.trim().to_string(), speaker)
+    // A blank line ends a cue in SRT/VTT: keep the text on consecutive lines.
+    let text = seg
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, speaker)
 }
 
 fn render_srt(detail: &SessionDetail, opts: &ExportOptions) -> String {
     let mut out = String::new();
-    for (idx, seg) in detail.segments.iter().enumerate() {
+    // Cues are numbered by what is written: empty segments make no cue.
+    let mut idx = 0;
+    for seg in &detail.segments {
         let end_ms = if seg.end_ms > seg.start_ms { seg.end_ms } else { seg.start_ms.saturating_add(500) };
         let (text, speaker) = subtitle_line(seg, opts);
-        let _ = writeln!(out, "{}", idx + 1);
+        if text.is_empty() {
+            continue;
+        }
+        idx += 1;
+        let _ = writeln!(out, "{idx}");
         let _ = writeln!(
             out,
             "{} --> {}",
@@ -477,6 +491,9 @@ fn render_vtt(detail: &SessionDetail, opts: &ExportOptions) -> String {
     for seg in &detail.segments {
         let end_ms = if seg.end_ms > seg.start_ms { seg.end_ms } else { seg.start_ms.saturating_add(500) };
         let (text, speaker) = subtitle_line(seg, opts);
+        if text.is_empty() {
+            continue;
+        }
         let _ = writeln!(
             out,
             "{} --> {}",
@@ -620,6 +637,20 @@ mod tests {
         let srt = export_session_with(&detail, ExportFormat::Srt, &opts).expect("srt");
         assert!(srt.content.contains("\nDe acuerdo, todo listo.\n"));
         assert!(!srt.content.contains("[Carlos]"));
+    }
+
+    #[test]
+    fn subtitles_skip_empty_segments_and_keep_cues_whole() {
+        let mut detail = sample_detail();
+        detail.segments[0].text = "   ".to_string(); // emptied by an edit
+        detail.segments[1].text = "Primera línea.\n\nSegunda línea.".to_string();
+        let opts = ExportOptions::default();
+        let srt = render_srt(&detail, &opts);
+        assert!(srt.starts_with("1\n"), "numbering must start at the first written cue: {srt}");
+        assert!(!srt.contains("\n2\n"), "only one cue: {srt}");
+        assert!(srt.contains("Primera línea.\nSegunda línea."), "no blank line inside a cue: {srt}");
+        let vtt = render_vtt(&detail, &opts);
+        assert_eq!(vtt.matches(" --> ").count(), 1, "{vtt}");
     }
 
     #[test]

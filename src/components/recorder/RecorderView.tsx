@@ -165,8 +165,15 @@ export function RecorderView() {
       void live.stopLive();
       return;
     }
-    // Let the old capture finish before a new one opens the same devices.
-    if (captureStatus.active) await audio.stopCapture();
+    // Let the old capture finish before a new one opens the same devices. If it cannot
+    // be stopped, still try to start: the backend reports a real problem by itself.
+    if (captureStatus.active) {
+      try {
+        await audio.stopCapture();
+      } catch {
+        /* the start below shows any real error */
+      }
+    }
     void live.startLive(config);
   };
 

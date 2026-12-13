@@ -244,8 +244,8 @@ pub async fn convert_session_audio(
     format: String,
     bitrate_kbps: Option<u32>,
 ) -> Result<AudioFileInfo, AppError> {
-    if state.live_pipeline.status().session_id.as_deref() == Some(session_id.as_str()) {
-        return Err(AppError::Audio("Esta sesión se está grabando ahora mismo.".to_string()));
+    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+        return Err(AppError::Audio("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let target = AudioFormat::parse(&format);
     if !SUPPORTED_TARGETS.contains(&target) {
@@ -363,7 +363,7 @@ fn normalise(p: &Path) -> String {
 pub async fn scan_audio_folder(state: State<'_, AppState>) -> Result<AudioFolderReport, AppError> {
     let db_arc = Arc::clone(&state.db);
     let audio_dir = state.audio_dir.clone();
-    let live_audio = state.live_pipeline.status().session_id;
+    let live_audio = state.live_pipeline.busy_session_id();
     tokio::task::spawn_blocking(move || {
         let linked = lock_db(&db_arc)?.all_session_audio()?;
         let by_path: std::collections::HashMap<String, (String, String, u64, bool)> = linked
@@ -556,7 +556,7 @@ pub async fn remove_sessions_audio_to_trash(
     state: State<'_, AppState>,
     session_ids: Vec<String>,
 ) -> Result<FileBatchResult, AppError> {
-    let live = state.live_pipeline.status().session_id;
+    let live = state.live_pipeline.busy_session_id();
     let ids: Vec<String> = session_ids.into_iter().filter(|id| Some(id) != live.as_ref()).collect();
     let db_arc = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {

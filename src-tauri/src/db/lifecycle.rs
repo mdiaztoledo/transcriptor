@@ -349,7 +349,20 @@ impl Database {
             .flatten())
     }
 
-/// Records which model and language a session was (last) transcribed with.
+/// (id, title) of every session that has text, for reindexing the whole library.
+    pub fn all_indexable_sessions(&self) -> Result<Vec<(String, String)>, AppError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT s.id, s.title FROM sessions s
+             WHERE s.deleted_at IS NULL AND EXISTS (SELECT 1 FROM segments seg WHERE seg.session_id = s.id)
+             ORDER BY s.started_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Records which model and language a session was (last) transcribed with.
     pub fn set_session_stt(&self, session_id: &str, model: &str, engine: &str, language: &str) -> Result<(), AppError> {
         self.conn().execute(
             "UPDATE sessions SET stt_model = ?1, stt_engine = ?2, language = ?3, updated_at = ?4 WHERE id = ?5",

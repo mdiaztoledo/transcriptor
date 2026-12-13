@@ -294,7 +294,7 @@ export function ModelManagerView() {
               <div className="grid gap-3 md:grid-cols-[1fr_12rem]">
                 <Field label="Ubicación">
                   <div className="flex gap-1.5">
-                    <input className="input font-mono text-xs" value={localPath} onChange={(e) => setLocalPath(e.target.value)} placeholder="C:\\modelos\\ggml-large-v3-turbo.bin" />
+                    <input className="input font-mono text-xs" value={localPath} onChange={(e) => setLocalPath(e.target.value)} placeholder={"C:\\modelos\\ggml-large-v3-turbo.bin"} />
                     <button type="button" className="btn" onClick={() => void pick(localEngine === "sherpaOnnx")}>
                       Examinar…
                     </button>
