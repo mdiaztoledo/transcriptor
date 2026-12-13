@@ -63,6 +63,9 @@ pub struct LiveSessionConfig {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePartialEvent {
+    /// Session the text belongs to: a stopped session can still be emitting its last
+    /// lines while the next one records, and the UI must not mix them.
+    pub session_id: Option<String>,
     pub utterance_id: u64,
     pub channel: AudioChannel,
     pub speaker_label: String,
@@ -75,6 +78,9 @@ pub struct LivePartialEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFinalEvent {
+    /// Session the text belongs to (see `LivePartialEvent::session_id`).
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub id: String,
     pub utterance_id: u64,
     pub channel: AudioChannel,
@@ -273,6 +279,9 @@ pub struct LivePipelineManager {
     /// Serialises start() calls: two at once would open the capture twice and drop a
     /// running pipeline without stopping it (its session would stay "in progress").
     start_lock: Mutex<()>,
+    /// Held for the whole of stop(): quitting the app waits on it, so a stop that is
+    /// still closing the file (a long FLAC conversion) is never cut short by exit.
+    stop_lock: Mutex<()>,
 }
 
 impl Default for LivePipelineManager {
@@ -289,6 +298,7 @@ impl LivePipelineManager {
             draining: Arc::new(Mutex::new(std::collections::HashSet::new())),
             drain_handles: Mutex::new(Vec::new()),
             start_lock: Mutex::new(()),
+            stop_lock: Mutex::new(()),
         }
     }
 
@@ -314,6 +324,8 @@ impl LivePipelineManager {
 
     /// Waits until every stopped session has saved its transcription (used on exit).
     pub fn wait_for_drains(&self) {
+        // A stop() that already took the pipeline but has not registered its drain yet.
+        drop(self.stop_lock.lock());
         let handles: Vec<JoinHandle<()>> = self
             .drain_handles
             .lock()
@@ -557,6 +569,9 @@ impl LivePipelineManager {
     }
 
     pub fn stop(&self) -> Result<LiveSessionSummary, AppError> {
+        let _stopping = self.stop_lock.lock().map_err(|_| {
+            AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
+        })?;
         let existing = {
             let mut guard = self.active.lock().map_err(|_| {
                 AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
@@ -1638,6 +1653,7 @@ fn run_stt_inference_thread(
         if !job.is_final {
             let speaker_label = labels.base_label(job.channel);
             sink(PipelineEvent::Partial(LivePartialEvent {
+                session_id: session_id.clone(),
                 utterance_id: job.utterance_id,
                 channel: job.channel,
                 speaker_label,
@@ -1670,6 +1686,7 @@ fn run_stt_inference_thread(
 
             seq = seq.saturating_add(1);
             let event = LiveFinalEvent {
+                session_id: session_id.clone(),
                 id: format!("seg-{}-{}", job.utterance_id, seq),
                 utterance_id: job.utterance_id,
                 channel: job.channel,
@@ -1961,6 +1978,48 @@ mod tests {
             let ms = audio_duration_ms(Path::new(&path)).unwrap_or(0);
             assert!(ms >= 15_000, "{format:?}: expected most of the 25 s to survive the crash, got {ms} ms");
             println!("{format:?}: recuperados {ms} ms de 25000 tras el cierre forzado");
+        }
+    }
+
+    /// Quitting while a stop() is still closing the recording must wait for it.
+    #[test]
+    fn wait_for_drains_waits_for_a_stop_in_progress() {
+        let manager = Arc::new(LivePipelineManager::new());
+        let held = manager.stop_lock.lock().expect("lock"); // a stop() is "in progress"
+        let m2 = Arc::clone(&manager);
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = Arc::clone(&done);
+        let waiter = std::thread::spawn(move || {
+            m2.wait_for_drains();
+            d2.store(true, Ordering::Release);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!done.load(Ordering::Acquire), "exit must wait while stop() is still working");
+        drop(held);
+        waiter.join().expect("waiter");
+        assert!(done.load(Ordering::Acquire));
+    }
+
+    /// stop() followed by start()-style stop() again, and wait_for_drains in between,
+    /// must never deadlock (lock order is start_lock -> stop_lock, never reversed).
+    #[test]
+    fn stop_start_and_exit_locks_do_not_deadlock() {
+        let manager = Arc::new(LivePipelineManager::new());
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let m = Arc::clone(&manager);
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        let _ = m.stop();
+                        if i % 2 == 0 {
+                            m.wait_for_drains();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("no deadlock, no panic");
         }
     }
 

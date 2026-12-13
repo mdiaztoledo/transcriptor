@@ -73,6 +73,7 @@ Para ver solo la interfaz en el navegador, sin el backend nativo: `npm run dev` 
 - `src-tauri/src/`: backend Rust: captura de audio WASAPI, VAD, motores de transcripción, códecs de audio, base de datos SQLite (FTS5 + sqlite-vec), proveedores de IA y modelo local.
 - `CHANGELOG.md`: historial de cambios por versión.
 - `THIRD-PARTY-NOTICES.md`: licencias de las dependencias.
+- `INFORME.md`: resumen de la última ronda de revisión y pruebas.
 
 ## Privacidad
 

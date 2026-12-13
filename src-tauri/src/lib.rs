@@ -106,6 +106,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
     let _ = app.asset_protocol_scope().allow_directory(&audio_dir, true);
 
     let mut db = Database::open(&db_path)?;
+    clean_partial_conversions(&audio_dir);
     recover_stuck_sessions(&db, &audio_dir);
     purge_expired_trash(&mut db, &audio_dir);
     if let Ok(retention) = db.apply_audio_retention(&audio_dir) {
@@ -154,6 +155,19 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
 /// Closes sessions a crash left "in progress". Live recordings link their audio only
 /// when they stop, so the file is looked up by session id and linked here: the audio
 /// is the most important part of a session and must survive a crash.
+/// Removes `<id>.partial.flac` files left by a crash during a FLAC conversion: the WAV
+/// they were made from is the real recording and is kept (and linked on recovery).
+fn clean_partial_conversions(audio_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(audio_dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.contains(".partial.") && path.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub(crate) fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path) {
     let Ok(stuck) = db.unfinished_sessions(&[]) else {
         return;

@@ -23,6 +23,8 @@ export interface LiveSessionConfig {
 }
 
 export interface LivePartialEvent {
+  /** Session the text belongs to (a stopped one may still be finishing). */
+  sessionId?: string | null;
   utteranceId: number;
   channel: AudioChannel;
   speakerLabel: string;
@@ -33,6 +35,7 @@ export interface LivePartialEvent {
 }
 
 export interface LiveFinalEvent {
+  sessionId?: string | null;
   id: string;
   utteranceId: number;
   channel: AudioChannel;

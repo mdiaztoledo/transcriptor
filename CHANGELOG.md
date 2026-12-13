@@ -1,5 +1,16 @@
 # Cambios
 
+## 0.6.7
+
+Verificación final.
+
+- **El texto de una sesión que termina de guardarse ya no se cuela en la siguiente grabación**: cada línea en
+  directo lleva ahora su sesión y la pantalla descarta las que no son de la grabación actual.
+- **Salir de la aplicación justo después de pulsar «Detener»** espera a que termine de cerrarse el archivo (por
+  ejemplo, una conversión larga a FLAC) en vez de cortarla.
+- Los archivos temporales de una conversión interrumpida por un cierre brusco se limpian al arrancar (la grabación
+  original se conserva).
+
 ## 0.6.6
 
 Quinta revisión: datos, descargas y uso con teclado.

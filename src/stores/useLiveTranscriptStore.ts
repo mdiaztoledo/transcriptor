@@ -185,6 +185,9 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
 
       applyPartial: (ev) =>
         set((state) => {
+          // Lines from a previous session that is still finishing belong in the Library,
+          // not in the live view of the recording now in progress.
+          if (ev.sessionId && state.status.sessionId && ev.sessionId !== state.status.sessionId) return state;
           // Ignore stale partials that arrive after their final segment.
           if (state.segments.some((s) => s.utteranceId === ev.utteranceId && s.channel === ev.channel)) {
             return state;
@@ -194,6 +197,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
 
       applyFinal: (ev) =>
         set((state) => {
+          if (ev.sessionId && state.status.sessionId && ev.sessionId !== state.status.sessionId) return state;
           const nextPartials = { ...state.partials };
           const currentPartial = nextPartials[ev.channel];
           if (!currentPartial || currentPartial.utteranceId <= ev.utteranceId) {
