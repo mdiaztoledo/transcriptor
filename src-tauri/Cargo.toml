@@ -1,6 +1,6 @@
 [package]
 name = "transcriptor"
-version = "0.6.4"
+version = "0.6.5"
 description = "Aplicación local de transcripción en tiempo real y análisis con IA para Windows 11"
 authors = ["mdiaztoledo"]
 license = "MIT"
@@ -51,6 +51,7 @@ tokenizers = { version = "0.21", default-features = false, features = ["fancy-re
 tauri-plugin-dialog = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 opus = "0.4"
 ogg = "0.9"
 flacenc = "0.5"

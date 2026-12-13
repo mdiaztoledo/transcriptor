@@ -244,7 +244,7 @@ pub async fn convert_session_audio(
     format: String,
     bitrate_kbps: Option<u32>,
 ) -> Result<AudioFileInfo, AppError> {
-    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+    if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Audio("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let target = AudioFormat::parse(&format);
@@ -363,7 +363,7 @@ fn normalise(p: &Path) -> String {
 pub async fn scan_audio_folder(state: State<'_, AppState>) -> Result<AudioFolderReport, AppError> {
     let db_arc = Arc::clone(&state.db);
     let audio_dir = state.audio_dir.clone();
-    let live_audio = state.live_pipeline.busy_session_id();
+    let live_audio = state.live_pipeline.busy_session_ids();
     tokio::task::spawn_blocking(move || {
         let linked = lock_db(&db_arc)?.all_session_audio()?;
         let by_path: std::collections::HashMap<String, (String, String, u64, bool)> = linked
@@ -394,13 +394,18 @@ pub async fn scan_audio_folder(state: State<'_, AppState>) -> Result<AudioFolder
             if !path.is_file() || !is_audio_extension(&path) {
                 continue;
             }
+            // An unfinished FLAC conversion: the WAV beside it is the real recording and
+            // the partial file is cleaned up by the next conversion.
+            if path.file_name().map(|n| n.to_string_lossy().contains(".partial.")).unwrap_or(false) {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else { continue };
             let size = meta.len();
             let key = normalise(&path);
             let session = by_path.get(&key);
             // A recording in progress has no audio_path yet: never list it as orphan.
-            if let Some(live) = live_audio.as_deref() {
-                if path.file_stem().map(|s| s.to_string_lossy() == live).unwrap_or(false) {
+            if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+                if live_audio.contains(&stem) {
                     continue;
                 }
             }
@@ -556,8 +561,8 @@ pub async fn remove_sessions_audio_to_trash(
     state: State<'_, AppState>,
     session_ids: Vec<String>,
 ) -> Result<FileBatchResult, AppError> {
-    let live = state.live_pipeline.busy_session_id();
-    let ids: Vec<String> = session_ids.into_iter().filter(|id| Some(id) != live.as_ref()).collect();
+    let busy = state.live_pipeline.busy_session_ids();
+    let ids: Vec<String> = session_ids.into_iter().filter(|id| !busy.contains(id)).collect();
     let db_arc = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let paths = lock_db(&db_arc)?.clear_sessions_audio(&ids)?;

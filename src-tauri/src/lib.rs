@@ -107,7 +107,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
 
     let mut db = Database::open(&db_path)?;
     recover_stuck_sessions(&db, &audio_dir);
-    purge_expired_trash(&mut db);
+    purge_expired_trash(&mut db, &audio_dir);
     if let Ok(retention) = db.apply_audio_retention(&audio_dir) {
         if retention.files_removed > 0 {
             info!(
@@ -155,7 +155,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
 /// when they stop, so the file is looked up by session id and linked here: the audio
 /// is the most important part of a session and must survive a crash.
 pub(crate) fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path) {
-    let Ok(stuck) = db.unfinished_sessions(None) else {
+    let Ok(stuck) = db.unfinished_sessions(&[]) else {
         return;
     };
     for (id, audio_path) in stuck {
@@ -171,7 +171,7 @@ pub(crate) fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path)
     }
 }
 
-fn purge_expired_trash(db: &mut Database) {
+fn purge_expired_trash(db: &mut Database, audio_dir: &std::path::Path) {
     let days = db.get_app_settings().map(|s| s.trash_retention_days).unwrap_or(30);
     let Ok(ids) = db.expired_trash_ids(days) else {
         return;
@@ -182,7 +182,11 @@ fn purge_expired_trash(db: &mut Database) {
     match db.delete_sessions_permanently(&ids) {
         Ok(audio) => {
             for path in audio {
-                let _ = std::fs::remove_file(path);
+                // Only files inside the audio folder, and to the Recycle Bin.
+                let p = std::path::Path::new(&path);
+                if p.is_file() && crate::paths::is_within(p, audio_dir) && trash::delete(p).is_err() {
+                    let _ = std::fs::remove_file(p);
+                }
             }
             info!(count = ids.len(), "Papelera vaciada (sesiones caducadas)");
         }
@@ -195,6 +199,13 @@ pub fn run() {
     init_tracing();
 
     let builder = tauri::Builder::default()
+        // Must be the first plugin. A second copy of the app (relaunched from the Start
+        // menu while the first sits in the tray) would open the same database, close
+        // the live session as "stuck" and let its audio be deleted: instead it just
+        // brings the running window to the front and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let _ = desktop::show_main_window(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(

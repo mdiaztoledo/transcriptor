@@ -427,7 +427,9 @@ fn remove_audio_files(paths: Vec<String>) -> usize {
 /// recording finished). Live recordings are written as `{session_id}.{ext}`; FLAC is
 /// staged as WAV, so both are looked for.
 pub fn find_unlinked_audio(audio_dir: &std::path::Path, session_id: &str) -> Option<String> {
-    ["opus", "mp3", "flac", "wav"]
+    // WAV first: it is the staging file of a FLAC recording, and while it exists it is
+    // the complete recording (a `.flac` beside it may be an unfinished conversion).
+    ["wav", "opus", "mp3", "flac"]
         .iter()
         .map(|ext| audio_dir.join(format!("{session_id}.{ext}")))
         .find(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 44).unwrap_or(false))
@@ -462,7 +464,7 @@ pub async fn compress_sessions_audio(
     if let Some(ids) = session_ids.as_deref() {
         ensure_not_live(&state, ids)?;
     }
-    let live = state.live_pipeline.busy_session_id();
+    let live = state.live_pipeline.busy_session_ids();
     let (setting_format, setting_kbps) = crate::commands::stt::audio_format_setting(&state);
     let target = format.as_deref().map(AudioFormat::parse).unwrap_or(setting_format);
     let kbps = bitrate_kbps.unwrap_or(setting_kbps).clamp(8, 320);
@@ -473,7 +475,7 @@ pub async fn compress_sessions_audio(
         let mut out = CompressResult { converted: 0, skipped: 0, failed: 0, bytes_before: 0, bytes_after: 0 };
         for (id, path) in candidates {
             let src = std::path::PathBuf::from(&path);
-            if live.as_deref() == Some(id.as_str()) || !src.is_file() || AudioFormat::from_path(&src) == Some(target) {
+            if live.contains(&id) || !src.is_file() || AudioFormat::from_path(&src) == Some(target) {
                 out.skipped += 1;
                 continue;
             }
@@ -626,9 +628,9 @@ pub async fn tag_sessions(
 /// Marks a session that was left "in progress" as finished.
 #[tauri::command]
 pub async fn finalize_stuck_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+    if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Stt(
-            "Esta sesión se está grabando ahora mismo. Detén la grabación en la pantalla Grabar.".to_string(),
+            "Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string(),
         ));
     }
     let db_arc = Arc::clone(&state.db);
@@ -657,12 +659,12 @@ pub async fn get_maintenance_report(
 /// Closes every stuck session and moves empty ones to the trash.
 #[tauri::command]
 pub async fn run_library_maintenance(state: State<'_, AppState>) -> Result<BatchResult, AppError> {
-    let live_id = state.live_pipeline.busy_session_id();
+    let live_ids = state.live_pipeline.busy_session_ids();
     let db_arc = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let mut db = lock_db(&db_arc)?;
         let mut affected = 0;
-        for (id, audio) in db.unfinished_sessions(live_id.as_deref())? {
+        for (id, audio) in db.unfinished_sessions(&live_ids)? {
             let duration = audio.as_deref().and_then(wav_duration_ms);
             db.finalize_session_now(&id, duration, None)?;
             affected += 1;
@@ -676,12 +678,10 @@ pub async fn run_library_maintenance(state: State<'_, AppState>) -> Result<Batch
 }
 
 fn ensure_not_live(state: &AppState, ids: &[String]) -> Result<(), AppError> {
-    if let Some(live) = state.live_pipeline.busy_session_id() {
-        if ids.contains(&live) {
-            return Err(AppError::Stt(
-                "Una de las sesiones se está grabando o terminando de transcribir. Espera a que acabe.".to_string(),
-            ));
-        }
+    if ids.iter().any(|id| state.live_pipeline.is_busy(id)) {
+        return Err(AppError::Stt(
+            "Una de las sesiones se está grabando o terminando de transcribir. Espera a que acabe.".to_string(),
+        ));
     }
     Ok(())
 }

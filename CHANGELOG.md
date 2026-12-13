@@ -1,5 +1,27 @@
 # Cambios
 
+## 0.6.5
+
+Cuarta revisión, centrada en no perder ni cortar nunca una grabación.
+
+- **Una sola copia de la aplicación a la vez.** Si abres Transcriptor mientras ya está en marcha (por ejemplo,
+  desde el menú Inicio con la primera en la bandeja), se trae al frente la ventana existente en vez de arrancar una
+  segunda que cerraba la grabación de la primera como «interrumpida». Comprobado lanzándola dos veces.
+- **Parar una grabación ya no bloquea la siguiente.** La sesión se cierra y su audio se enlaza al momento, y lo que
+  quedaba por transcribir se guarda en segundo plano; puedes empezar otra grabación sin esperar. Al salir de la
+  aplicación se espera a que termine de guardarse.
+- Varias sesiones pueden estar terminando de guardarse a la vez y todas quedan protegidas (no se pueden borrar,
+  convertir ni volver a transcribir hasta entonces).
+- **FLAC**: la conversión final escribe a un archivo temporal y solo lo sustituye por el WAV si se lee entero; si
+  falla (disco lleno), se conserva el WAV completo, sin dejar un FLAC cortado.
+- Si el disco o la carpeta de audio desaparecen justo al parar, la sesión se enlaza a su archivo previsto en vez de
+  quedarse sin audio.
+- Tras elegir otra carpeta de datos hay que reiniciar antes de grabar (si no, la grabación iría a la carpeta antigua).
+  Reiniciar ya no congela la ventana.
+- La papelera y la retención de audio solo borran archivos de la carpeta de audio, y los envían a la Papelera de
+  Windows.
+- Dos arranques de grabación simultáneos ya no se pisan.
+
 ## 0.6.4
 
 Tercera revisión (regresiones de los cambios anteriores).

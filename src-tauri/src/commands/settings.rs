@@ -223,9 +223,25 @@ pub async fn change_storage_location(
     Ok(get_storage_locations(state))
 }
 
+/// Async on purpose: stopping a live session can take a while and a synchronous
+/// command would freeze the window while it does.
 #[tauri::command]
-pub fn restart_app(app: AppHandle, state: State<'_, AppState>) {
-    let _ = state.live_pipeline.stop();
-    state.local_llm.stop();
+pub async fn restart_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    let pipeline = Arc::clone(&state.live_pipeline);
+    let llm = Arc::clone(&state.local_llm);
+    tokio::task::spawn_blocking(move || {
+        let _ = pipeline.stop();
+        pipeline.wait_for_drains();
+        llm.stop();
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("No se pudo preparar el reinicio ({err}).")))?;
     app.restart();
+}
+
+/// True when a new data or models folder has been chosen but the app has not been
+/// restarted yet: anything recorded now would still go to the old folder.
+pub fn storage_change_pending(state: &AppState) -> bool {
+    let pending = crate::paths::resolve(&state.default_data_dir);
+    pending.data_dir != state.app_data_dir || pending.models_dir != state.models_dir
 }

@@ -267,7 +267,12 @@ pub struct LivePipelineManager {
     last_segments: Mutex<Vec<LiveFinalEvent>>,
     /// Session whose recording stopped but whose transcription queue is still being
     /// written. It must stay protected (no delete, convert, retranscribe) until done.
-    draining: Mutex<Option<String>>,
+    draining: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Background threads emptying the transcription queue of sessions already stopped.
+    drain_handles: Mutex<Vec<JoinHandle<()>>>,
+    /// Serialises start() calls: two at once would open the capture twice and drop a
+    /// running pipeline without stopping it (its session would stay "in progress").
+    start_lock: Mutex<()>,
 }
 
 impl Default for LivePipelineManager {
@@ -281,16 +286,42 @@ impl LivePipelineManager {
         Self {
             active: Mutex::new(None),
             last_segments: Mutex::new(Vec::new()),
-            draining: Mutex::new(None),
+            draining: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            drain_handles: Mutex::new(Vec::new()),
+            start_lock: Mutex::new(()),
         }
     }
 
     /// The session that must not be touched: the one recording, or the one whose
     /// transcription is still being saved after it stopped.
     pub fn busy_session_id(&self) -> Option<String> {
-        self.status()
-            .session_id
-            .or_else(|| self.draining.lock().ok().and_then(|g| g.clone()))
+        self.busy_session_ids().into_iter().next()
+    }
+
+    /// Every protected session: the one recording plus all still being saved.
+    pub fn busy_session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.status().session_id.into_iter().collect();
+        if let Ok(g) = self.draining.lock() {
+            ids.extend(g.iter().cloned());
+        }
+        ids
+    }
+
+    /// Whether `id` must not be deleted, converted or retranscribed right now.
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.busy_session_ids().iter().any(|b| b == id)
+    }
+
+    /// Waits until every stopped session has saved its transcription (used on exit).
+    pub fn wait_for_drains(&self) {
+        let handles: Vec<JoinHandle<()>> = self
+            .drain_handles
+            .lock()
+            .map(|mut h| std::mem::take(&mut *h))
+            .unwrap_or_default();
+        for h in handles {
+            let _ = h.join();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -308,6 +339,10 @@ impl LivePipelineManager {
         db: Option<Arc<Mutex<Database>>>,
         audio_output_path: Option<AudioOutput>,
     ) -> Result<LiveSessionStatus, AppError> {
+        let _start_guard = self
+            .start_lock
+            .lock()
+            .map_err(|_| AppError::Stt("No se pudo iniciar la transcripción en vivo.".to_string()))?;
         let _ = self.stop()?;
 
         let (pcm_tx, pcm_rx) =
@@ -568,6 +603,16 @@ impl LivePipelineManager {
                 warn!(path = %staging.display(), "No se pudo convertir a FLAC; se conserva el WAV");
                 return Some(staging.to_string_lossy().into_owned());
             }
+            // The folder itself is unreachable (an unplugged drive, a lost share): the
+            // file may well exist. Link the expected path so the audio is there again
+            // when the drive returns, instead of closing the session without audio.
+            match std::fs::metadata(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    warn!(error = %e, path = %path.display(), "Audio no accesible al terminar; se enlaza la ruta prevista");
+                    return Some(path.to_string_lossy().into_owned());
+                }
+                _ => {}
+            }
             let _ = std::fs::remove_file(path);
             None
         });
@@ -580,33 +625,45 @@ impl LivePipelineManager {
             }
         }
 
-        // Finals still queued are transcribed and saved as the thread drains; the
-        // session stays protected meanwhile.
-        if let Ok(mut d) = self.draining.lock() {
-            *d = pipeline.session_id.clone();
-        }
-        if let Some(handle) = pipeline.stt_handle.take() {
-            let _ = handle.join();
-        }
-        if let Ok(mut d) = self.draining.lock() {
-            *d = None;
-        }
-
-        let segments = pipeline
-            .segments
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
-        if let Ok(mut last) = self.last_segments.lock() {
-            *last = segments.clone();
-        }
-
+        // What is transcribed right now is returned at once. Finals still queued are
+        // transcribed and saved by a background thread: waiting for them here would keep
+        // the UI on "stopping" (and block the next recording) for minutes with a slow
+        // model. The session stays protected until that thread ends.
+        let segments_now = pipeline.segments.lock().map(|s| s.clone()).unwrap_or_default();
         let count = pipeline.latency_count.load(Ordering::Acquire);
         let avg_latency_ms = pipeline
             .latency_sum_ms
             .load(Ordering::Acquire)
             .checked_div(count)
             .unwrap_or(0);
+        if let Ok(mut last) = self.last_segments.lock() {
+            *last = segments_now.clone();
+        }
+        if let Some(handle) = pipeline.stt_handle.take() {
+            let sid = pipeline.session_id.clone();
+            if let Some(id) = sid.as_ref() {
+                if let Ok(mut d) = self.draining.lock() {
+                    d.insert(id.clone());
+                }
+            }
+            let draining = Arc::clone(&self.draining);
+            let spawned = std::thread::Builder::new().name("stt-drain".to_string()).spawn(move || {
+                let _ = handle.join();
+                if let (Some(id), Ok(mut d)) = (sid, draining.lock()) {
+                    d.remove(&id);
+                }
+            });
+            match spawned {
+                Ok(h) => {
+                    if let Ok(mut hs) = self.drain_handles.lock() {
+                        hs.retain(|h| !h.is_finished());
+                        hs.push(h);
+                    }
+                }
+                Err(err) => warn!(error = %err, "No se pudo vigilar el final de la transcripción"),
+            }
+        }
+        let segments = segments_now;
 
         Ok(LiveSessionSummary {
             session_id: pipeline.session_id.clone(),

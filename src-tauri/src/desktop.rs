@@ -172,6 +172,9 @@ pub fn shutdown_app(app: &AppHandle) {
         if let Err(err) = state.live_pipeline.stop() {
             warn!(error = %err, "No se pudo finalizar la sesión en vivo al salir");
         }
+        // The transcription of what was said just before quitting is still being saved
+        // by a background thread: let it finish before the process ends.
+        state.live_pipeline.wait_for_drains();
         state.local_llm.stop();
         handle.exit(0);
     });

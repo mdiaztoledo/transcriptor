@@ -97,6 +97,11 @@ pub async fn start_live_transcription(
     state: State<'_, AppState>,
     mut config: LiveSessionConfig,
 ) -> Result<LiveSessionStatus, AppError> {
+    if crate::commands::settings::storage_change_pending(&state) {
+        return Err(AppError::Io(
+            "Has cambiado la carpeta de datos y falta reiniciar. Reinicia Transcriptor antes de grabar: si no, la grabación se guardaría en la carpeta antigua.".to_string(),
+        ));
+    }
     if config.record_only {
         // Nothing to transcribe later without the audio.
         config.save_audio = true;
@@ -298,7 +303,7 @@ pub async fn transcribe_pending_gaps(
 ) -> Result<GapTranscriptionResult, AppError> {
     use tauri::Emitter;
 
-    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+    if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let (model_path, model_engine) =
@@ -663,7 +668,7 @@ pub async fn retranscribe_session(
 ) -> Result<crate::db::sessions::SessionDetail, AppError> {
     use tauri::Emitter;
 
-    if state.live_pipeline.busy_session_id().as_deref() == Some(session_id.as_str()) {
+    if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
     let (model_path, model_engine) =

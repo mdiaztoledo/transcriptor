@@ -263,11 +263,12 @@ impl Database {
                 audio_dir.join(path)
             };
 
-            if candidate.is_file() {
+            // Only files inside the audio folder are ever removed, to the Recycle Bin.
+            if candidate.is_file() && crate::paths::is_within(&candidate, audio_dir) {
                 if let Ok(meta) = std::fs::metadata(&candidate) {
                     bytes_freed = bytes_freed.saturating_add(meta.len());
                 }
-                if std::fs::remove_file(&candidate).is_ok() {
+                if trash::delete(&candidate).is_ok() || std::fs::remove_file(&candidate).is_ok() {
                     files_removed = files_removed.saturating_add(1);
                 }
             }

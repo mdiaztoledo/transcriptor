@@ -431,11 +431,32 @@ impl AudioOutput {
             return Ok(());
         }
         let (samples, _) = decode_audio_file(&wav)?;
-        let mut sink = AudioSink::create(&self.path, AudioFormat::Flac, 0)?;
-        for chunk in samples.chunks(16_000) {
-            sink.write(chunk)?;
+        // Write beside the final name and rename when complete: a failure (disk full)
+        // must never leave a truncated `.flac` that stop() would link instead of the
+        // intact WAV.
+        // The temp name keeps the `.flac` extension: formats are recognised by it.
+        let tmp = self.path.with_file_name(format!(
+            "{}.partial.flac",
+            self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        ));
+        let result = (|| -> Result<(), AppError> {
+            let mut sink = AudioSink::create(&tmp, AudioFormat::Flac, 0)?;
+            for chunk in samples.chunks(16_000) {
+                sink.write(chunk)?;
+            }
+            sink.finish()?;
+            // Only a FLAC that reads back with the same length replaces the WAV.
+            let ok = audio_duration_ms(&tmp).map(|ms| ms + 200 >= samples.len() as u64 * 1_000 / u64::from(TARGET_SAMPLE_RATE)).unwrap_or(false);
+            if !ok {
+                return Err(AppError::Audio("El FLAC generado no se pudo comprobar.".to_string()));
+            }
+            std::fs::rename(&tmp, &self.path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return result;
         }
-        sink.finish()?;
         let _ = std::fs::remove_file(wav);
         Ok(())
     }
@@ -753,6 +774,22 @@ mod tests {
         let (samples, _) = decode_audio_file(&path).expect("a truncated file must still decode");
         assert!(samples.len() > 16_000 * 5, "expected most of the audio, got {} samples", samples.len());
         assert!(audio_duration_ms(&path).unwrap_or(0) > 5_000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_flac_conversion_keeps_the_wav_and_leaves_no_partial_flac() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_flacfail_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let out = AudioOutput::new(&dir, "sess", AudioFormat::Flac, 0);
+        let mut sink = AudioSink::create(&out.live_path(), out.live_format(), 0).expect("sink");
+        sink.write(&tone(2)).expect("write");
+        sink.finish().expect("finish");
+        // Make the final name unusable: a directory sits where the .flac must go.
+        std::fs::create_dir_all(&out.path).expect("blocker");
+        assert!(out.finalize().is_err(), "the conversion must fail");
+        assert!(out.live_path().is_file(), "the intact WAV must remain");
+        assert!(!dir.join("sess.partial.flac").exists(), "no temp file may be left behind");
         let _ = std::fs::remove_dir_all(dir);
     }
 

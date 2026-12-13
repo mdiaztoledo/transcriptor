@@ -218,14 +218,14 @@ impl Database {
     }
 
     /// Sessions still marked as running (`ended_at` NULL), except `exclude` (the live one).
-    pub fn unfinished_sessions(&self, exclude: Option<&str>) -> Result<Vec<(String, Option<String>)>, AppError> {
+    pub fn unfinished_sessions(&self, exclude: &[String]) -> Result<Vec<(String, Option<String>)>, AppError> {
         let mut stmt = self
             .conn()
             .prepare("SELECT id, audio_path FROM sessions WHERE ended_at IS NULL")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows.into_iter().filter(|(id, _)| Some(id.as_str()) != exclude).collect())
+        Ok(rows.into_iter().filter(|(id, _)| !exclude.contains(id)).collect())
     }
 
     /// Closes a session left "in progress" (crash or forced exit). The duration is
@@ -527,9 +527,9 @@ mod tests {
     fn stuck_sessions_are_finalized() {
         let db = Database::open_in_memory().expect("db");
         let id = session(&db, "Colgada");
-        assert_eq!(db.unfinished_sessions(None).expect("unfinished").len(), 1);
+        assert_eq!(db.unfinished_sessions(&[]).expect("unfinished").len(), 1);
         db.finalize_session_now(&id, Some(42_000), None).expect("finalize");
-        assert!(db.unfinished_sessions(None).expect("unfinished").is_empty());
+        assert!(db.unfinished_sessions(&[]).expect("unfinished").is_empty());
         let s = db.get_session_summary(&id).expect("summary");
         assert_eq!(s.duration_ms, 42_000);
         assert!(s.ended_at.is_some());
