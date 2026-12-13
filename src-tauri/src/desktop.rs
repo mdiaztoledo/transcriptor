@@ -297,13 +297,28 @@ pub fn register_app_shortcuts(
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
-    bind_shortcut(app, &settings.hotkey_toggle_recording, "toggleRecording")?;
-    bind_shortcut(app, &settings.hotkey_toggle_pause, "togglePause")?;
-    bind_shortcut(app, &settings.hotkey_toggle_mute, "toggleMute")?;
-    bind_shortcut(app, &settings.hotkey_quick_bookmark, "quickBookmark")?;
-    bind_shortcut(app, &settings.hotkey_toggle_overlay, "toggleOverlay")?;
-
-    Ok(())
+    // Every shortcut is tried: one that another program already owns must not leave
+    // the others unregistered. The failures are reported together at the end.
+    let mut failures: Vec<String> = Vec::new();
+    for (key, action) in [
+        (&settings.hotkey_toggle_recording, "toggleRecording"),
+        (&settings.hotkey_toggle_pause, "togglePause"),
+        (&settings.hotkey_toggle_mute, "toggleMute"),
+        (&settings.hotkey_quick_bookmark, "quickBookmark"),
+        (&settings.hotkey_toggle_overlay, "toggleOverlay"),
+    ] {
+        if let Err(err) = bind_shortcut(app, key, action) {
+            failures.push(err.to_string());
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Internal(format!(
+            "Algunos atajos no se pudieron activar (puede que otro programa los esté usando): {}",
+            failures.join(" · ")
+        )))
+    }
 }
 
 fn bind_shortcut(

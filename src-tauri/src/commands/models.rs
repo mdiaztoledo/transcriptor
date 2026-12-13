@@ -60,11 +60,27 @@ pub fn pause_model_download(state: State<'_, AppState>, model_id: String) -> Res
 
 #[tauri::command]
 pub fn cancel_model_download(state: State<'_, AppState>, model_id: String) -> Result<(), AppError> {
-    state.downloader.cancel(&model_id, &state.models_dir)
+    state.downloader.cancel(&model_id, &state.models_dir, &state.registry_path)
 }
 
 #[tauri::command]
 pub fn delete_model(state: State<'_, AppState>, model_id: String) -> Result<Vec<ModelStatusItem>, AppError> {
+    // A model loaded by the recording in progress cannot be removed from under it.
+    let live = state.live_pipeline.status();
+    if live.active && live.model_id.as_deref() == Some(model_id.as_str()) {
+        return Err(AppError::Model(
+            "Este modelo se está usando en la grabación en curso. Detén la grabación para poder borrarlo.".to_string(),
+        ));
+    }
+    // Free the local AI server (it keeps its engine and the model file open).
+    if let Some(entry) = crate::models::catalog::find_any_entry(&model_id, &state.registry_path) {
+        if matches!(
+            entry.engine,
+            crate::models::ModelEngine::LlamaRuntime | crate::models::ModelEngine::LlamaCpp
+        ) {
+            state.local_llm.stop();
+        }
+    }
     delete_model_files(&model_id, &state.models_dir, &state.registry_path)?;
     list_model_catalog(state)
 }

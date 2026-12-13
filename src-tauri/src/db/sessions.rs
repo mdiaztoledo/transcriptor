@@ -639,7 +639,7 @@ impl Database {
             format!("WHERE {}", clauses.join(" AND "))
         };
 
-        let limit = i64::try_from(filter.limit.unwrap_or(200).clamp(1, 1000)).unwrap_or(200);
+        let limit = i64::try_from(filter.limit.unwrap_or(200).clamp(1, 20_000)).unwrap_or(200);
         bind_values.push(Value::Integer(limit));
         let limit_placeholder = bind_values.len();
 
@@ -1292,6 +1292,32 @@ fn map_note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteRecord> {
 mod tests {
     use super::*;
     use crate::db::search::SearchFilters;
+
+    /// A large library: every session must be reachable by asking for more.
+    #[test]
+    fn large_library_is_listed_beyond_the_first_page() {
+        let db = Database::open_in_memory().expect("db");
+        for i in 0..1_500 {
+            db.create_session(&CreateSessionInput {
+                title: format!("s{i}"),
+                capture_mode: "micOnly".into(),
+                source_app: None,
+                stt_model: String::new(),
+                stt_engine: String::new(),
+                language: "es".into(),
+                audio_path: None,
+                folder_id: None,
+            })
+            .expect("session");
+        }
+        let page = |limit| db.list_sessions(&SessionFilter { limit: Some(limit), ..Default::default() }).expect("list").len();
+        assert_eq!(page(500), 500);
+        assert_eq!(page(1_000), 1_000);
+        assert_eq!(page(1_500), 1_500, "the whole library must be reachable");
+        let t = std::time::Instant::now();
+        let _ = page(1_500);
+        assert!(t.elapsed().as_millis() < 2_000, "listing 1500 sessions took {:?}", t.elapsed());
+    }
 
     #[test]
     fn crud_folders_tags_sessions_segments_and_notes() {

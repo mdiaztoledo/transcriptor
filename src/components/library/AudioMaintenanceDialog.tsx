@@ -12,7 +12,7 @@ import {
 import type { AudioFolderEntry, AudioFolderReport } from "../../lib/tauri";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { useLibraryStore } from "../../stores/useLibraryStore";
-import { Banner, Spinner } from "../ui/primitives";
+import { Banner, Modal, Spinner } from "../ui/primitives";
 
 type Tab = "unoptimised" | "orphans" | "filter";
 
@@ -162,8 +162,8 @@ export function AudioMaintenanceDialog({ onClose }: { onClose: () => void }) {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+    <Modal label="Mantenimiento de audio" busy={busy} onClose={onClose}>
+      <>
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
           <div>
             <p className="flex items-center gap-2 text-sm font-semibold">
@@ -328,7 +328,7 @@ export function AudioMaintenanceDialog({ onClose }: { onClose: () => void }) {
             </>
           )}
         </div>
-      </div>
-    </div>
+      </>
+    </Modal>
   );
 }

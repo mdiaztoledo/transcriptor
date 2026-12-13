@@ -243,9 +243,15 @@ pub fn run() {
                         .map(|s| s.minimize_to_tray)
                         .unwrap_or(true);
                     api.prevent_close();
-                    if minimize {
+                    // A recording in progress is never ended by a stray click on the X: the
+                    // window goes to the tray and the recording carries on. Quit from the tray
+                    // menu (or stop the recording first) to close the app for real.
+                    let recording = window.app_handle().state::<AppState>().live_pipeline.status().active;
+                    if minimize || recording {
                         let _ = window.hide();
-                        desktop::hide_overlay_window(window.app_handle());
+                        if !recording {
+                            desktop::hide_overlay_window(window.app_handle());
+                        }
                     } else {
                         // The overlay window intercepts its own close, so letting only the
                         // main window close would leave an orphan process. Exit explicitly.

@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter};
 use tracing::info;
 
 use crate::error::AppError;
-use crate::models::catalog::{find_catalog_entry, ModelRegistry, EMBEDDING_E5_SMALL_MODEL_ID};
+use crate::models::catalog::{ModelRegistry, EMBEDDING_E5_SMALL_MODEL_ID};
 use crate::models::{DownloadProgressEvent, DownloadState, ModelCatalogEntry};
 
 const CONTROL_RUN: u8 = 0;
@@ -59,7 +59,7 @@ impl ModelDownloader {
         Ok(())
     }
 
-    pub fn cancel(&self, model_id: &str, models_dir: &Path) -> Result<(), AppError> {
+    pub fn cancel(&self, model_id: &str, models_dir: &Path, registry_path: &Path) -> Result<(), AppError> {
         let mut active = false;
         if let Ok(guard) = self.controls.lock() {
             if let Some(flag) = guard.get(model_id) {
@@ -68,7 +68,7 @@ impl ModelDownloader {
             }
         }
         if !active {
-            if let Some(entry) = find_catalog_entry(model_id) {
+            if let Some(entry) = crate::models::catalog::find_any_entry(model_id, registry_path) {
                 for suffix in [".part", ".tar.bz2.part", ".zip.part"] {
                     let part_path = models_dir.join(format!("{}{}", entry.filename, suffix));
                     if part_path.is_file() {
@@ -182,6 +182,22 @@ pub async fn download_entry_to_dir(
         std::fs::create_dir_all(parent)?;
     }
     let mut existing_bytes = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+
+    // A big download must never fill the disk the recordings are saved on: keep 2 GB free
+    // for them (zip engines also need room to unpack, hence the extra margin).
+    let needed = entry.size_bytes.saturating_sub(existing_bytes);
+    let unpack_extra = if is_archive { entry.size_bytes } else { 0 };
+    if let Some(free) = free_disk_bytes(models_dir) {
+        const RESERVE: u64 = 2 * 1024 * 1024 * 1024;
+        if free < needed.saturating_add(unpack_extra).saturating_add(RESERVE) {
+            return Err(AppError::Model(format!(
+                "No hay espacio suficiente en el disco para descargar «{}»: necesita unos {:.1} GB y quedan {:.1} GB libres (se dejan 2 GB de reserva para tus grabaciones). Libera espacio o cambia la carpeta de modelos en Ajustes → Almacenamiento.",
+                entry.name,
+                (needed + unpack_extra) as f64 / 1e9,
+                free as f64 / 1e9
+            )));
+        }
+    }
 
     let client = reqwest::Client::builder()
         .user_agent("Transcriptor")
@@ -490,6 +506,29 @@ pub async fn download_entry_to_dir(
     Ok(final_path)
 }
 
+/// Free bytes on the volume that holds `path`; `None` when Windows cannot say.
+#[cfg(windows)]
+fn free_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    // The folder may not exist yet: ask about the closest existing parent.
+    let mut dir = path;
+    while !dir.exists() {
+        dir = dir.parent()?;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut free = 0_u64;
+    // SAFETY: `wide` is a valid NUL-terminated path and `free` a valid out pointer.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None).ok()? };
+    Some(free)
+}
+
+#[cfg(not(windows))]
+fn free_disk_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
 /// The CUDA build of llama-server ships without the CUDA runtime; the release
 /// publishes those DLLs (cudart, cublas) in a separate zip that goes next to the exe.
 async fn install_cuda_runtime_dlls(runtime_dir: &Path, app: Option<&AppHandle>, model_id: &str) -> Result<(), AppError> {
@@ -703,6 +742,23 @@ fn emit_progress(app: Option<&AppHandle>, event: DownloadProgressEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn free_disk_space_matches_windows() {
+        let dir = std::env::temp_dir();
+        let ours = free_disk_bytes(&dir.join("no").join("existe").join("todavia")).expect("free space");
+        // Independent answer from PowerShell for the same volume.
+        let drive = dir.to_string_lossy().chars().next().expect("drive").to_string();
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!("(Get-PSDrive {drive}).Free")])
+            .output()
+            .expect("powershell");
+        let theirs: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("number");
+        let diff = ours.abs_diff(theirs);
+        assert!(diff < 2 * 1024 * 1024 * 1024, "ours {ours} vs powershell {theirs}");
+        assert!(ours > 0);
+    }
 
     #[test]
     fn sha256_verification_matches_known_digest() {

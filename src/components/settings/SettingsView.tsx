@@ -677,7 +677,15 @@ export function SettingsView() {
       setForm(f);
       setNotice("Ajustes guardados.");
     } catch (err) {
-      setError(formatTauriError(err));
+      // The backend saves first and only then registers shortcuts: a message that says
+      // "Ajustes guardados" means the settings are in place, only a shortcut failed.
+      const text = formatTauriError(err);
+      if (text.includes("Ajustes guardados, pero")) {
+        setSaved(form);
+        setNotice(text);
+      } else {
+        setError(text);
+      }
     } finally {
       setSaving(false);
     }

@@ -1,5 +1,24 @@
 # Cambios
 
+## 0.6.6
+
+Quinta revisión: datos, descargas y uso con teclado.
+
+- **Cerrar la ventana no corta una grabación**: con una grabación en curso, la X envía la ventana a la bandeja y la
+  grabación continúa, aunque la opción de bandeja esté desactivada.
+- **Biblioteca con más de 500 sesiones**: se muestra «Mostrar más antiguas» (antes, las más viejas no aparecían y
+  parecían perdidas). Probado con 1500 sesiones.
+- **La selección solo contiene sesiones visibles**: tras mover, archivar o filtrar, las sesiones que desaparecen de
+  la lista dejan de estar marcadas, y no pueden llegar a la papelera en la siguiente acción por lotes.
+- **Atajos globales**: si otro programa usa uno, los demás se activan igualmente y se avisa de cuál falló; los
+  ajustes se guardan en cualquier caso.
+- **Modelos**: no se puede borrar el que usa la grabación en curso; se libera la IA local antes de borrar su motor o
+  su modelo; cancelar una descarga pausada de Hugging Face borra su archivo parcial.
+- **Espacio en disco**: antes de descargar un modelo grande se comprueba que quede espacio (con 2 GB de reserva para
+  las grabaciones) y se explica si no lo hay.
+- **Diálogos accesibles**: el mantenimiento de audio se anuncia como diálogo, se cierra con Escape, mantiene el
+  foco dentro y lo devuelve al cerrarse.
+
 ## 0.6.5
 
 Cuarta revisión, centrada en no perder ni cortar nunca una grabación.

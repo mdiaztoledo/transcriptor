@@ -72,6 +72,8 @@ export function SessionList() {
     batch,
     emptyTrashAction,
     moveToFolder,
+    pageSize,
+    showMore,
   } = useLibraryStore();
   const [confirm, setConfirm] = useState<"deletePermanently" | "deleteAudio" | "emptyTrash" | null>(null);
   const openDocument = (sessionId: string, outputId: string) => {
@@ -495,6 +497,16 @@ export function SessionList() {
               </div>
             </div>
           ))
+        )}
+        {/* A full page means there may be older sessions that are not loaded yet. */}
+        {!searching && !searchQuery.trim() && sessions.length >= pageSize && (
+          <div className="px-3 py-3 text-center">
+            <p className="mb-1.5 text-[11px] text-zinc-500">Se muestran las {sessions.length} sesiones más recientes.</p>
+            <button type="button" className="btn btn-sm" disabled={loadingList} onClick={() => void showMore()}>
+              {loadingList ? <Spinner /> : null}
+              Mostrar más antiguas
+            </button>
+          </div>
         )}
       </div>
     </div>

@@ -31,8 +31,13 @@ pub fn save_app_settings(
     };
 
     crate::stt::whisper_server::set_gpu_allowed(saved.acceleration != "cpu");
-    desktop::register_app_shortcuts(&app, &saved)?;
+    // The settings are saved either way; a shortcut another app owns is reported, not
+    // allowed to undo the rest of the save.
+    let shortcuts = desktop::register_app_shortcuts(&app, &saved);
     desktop::sync_autostart(&app, saved.launch_at_login)?;
+    if let Err(err) = shortcuts {
+        return Err(AppError::Internal(format!("Ajustes guardados, pero: {err}")));
+    }
     Ok(saved)
 }
 

@@ -93,6 +93,10 @@ interface LibraryStoreState {
   error: string | null;
   /** Sessions ticked for batch actions. */
   checkedIds: string[];
+  /** How many sessions the list asks for (grows with "Mostrar más"). */
+  pageSize: number;
+  /** Loads the next page of older sessions. */
+  showMore: () => Promise<void>;
   exportOptions: ExportOptions;
   retranscribing: boolean;
   /** Session being retranscribed, so the busy state does not leak to other sessions. */
@@ -190,14 +194,18 @@ interface LibraryStoreState {
   clearMessages: () => void;
 }
 
+/** Sessions loaded per page; "Mostrar más" adds another page. */
+export const LIBRARY_PAGE = 500;
+
 function buildFilter(s: {
   collection: LibraryCollection;
   tagFilter: string | null;
   titleFilter: string;
+  pageSize: number;
 }): SessionFilter {
   const view: LibraryView =
     s.collection.kind === "archived" ? "archived" : s.collection.kind === "trash" ? "trash" : "active";
-  const filter: SessionFilter = { limit: 500, view };
+  const filter: SessionFilter = { limit: s.pageSize, view };
   if (s.collection.kind === "favorites") filter.favoriteOnly = true;
   if (s.collection.kind === "unfiled") filter.unfiledOnly = true;
   if (s.collection.kind === "folder") filter.folderId = s.collection.folderId;
@@ -269,6 +277,11 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     notice: null,
     error: null,
     checkedIds: [],
+    pageSize: LIBRARY_PAGE,
+    showMore: async () => {
+      set({ pageSize: get().pageSize + LIBRARY_PAGE });
+      await get().refreshList();
+    },
     exportOptions: loadExportOptions(),
     retranscribing: false,
     retranscribingSessionId: null,
@@ -424,7 +437,17 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
           listSessions(buildFilter(get())),
         ]);
         if (token !== listToken) return;
-        set({ folders, tags, sessions, loadingList: false });
+        // The selection only ever holds sessions that are on screen: after a move, an
+        // archive or a filter change, hidden ones must not stay ticked, or the next batch
+        // action (trash, delete audio…) would hit sessions the user cannot see.
+        const visible = new Set(sessions.map((x) => x.id));
+        set({
+          folders,
+          tags,
+          sessions,
+          loadingList: false,
+          checkedIds: get().checkedIds.filter((id) => visible.has(id)),
+        });
 
         const selected = get().selectedSessionId;
         if (selected) {
@@ -451,7 +474,17 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
           listSessions(buildFilter(get())),
         ]);
         if (token !== listToken) return;
-        set({ folders, tags, sessions, loadingList: false });
+        // The selection only ever holds sessions that are on screen: after a move, an
+        // archive or a filter change, hidden ones must not stay ticked, or the next batch
+        // action (trash, delete audio…) would hit sessions the user cannot see.
+        const visible = new Set(sessions.map((x) => x.id));
+        set({
+          folders,
+          tags,
+          sessions,
+          loadingList: false,
+          checkedIds: get().checkedIds.filter((id) => visible.has(id)),
+        });
       } catch (err) {
         if (token !== listToken) return;
         set({ loadingList: false, error: formatTauriError(err) });
@@ -459,7 +492,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     setCollection: async (collection) => {
-      set({ collection, checkedIds: [] });
+      set({ collection, checkedIds: [], pageSize: LIBRARY_PAGE });
       await get().refreshList();
     },
 
