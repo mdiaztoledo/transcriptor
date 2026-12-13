@@ -228,6 +228,7 @@ impl LocalLlmServer {
             .spawn()
             .map_err(|err| AppError::Ai(format!("No se pudo iniciar el motor de IA local ({err}).")))?;
 
+        crate::jobobject::bind_to_app_lifetime(&child);
         // Loading a multi-GB model takes a while; wait until /health answers.
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {

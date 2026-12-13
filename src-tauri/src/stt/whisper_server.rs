@@ -219,20 +219,25 @@ fn http_request(port: u16, method: &str, path: &str, content_type: Option<&str>,
     Ok((status, payload))
 }
 
+/// Decodes an HTTP chunked body. Malformed or truncated input yields what was read so
+/// far; it never panics (this runs on the transcription thread).
 fn dechunk(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut pos = 0;
-    while let Some(rel) = data[pos..].windows(2).position(|w| w == b"\r\n") {
-        let size = std::str::from_utf8(&data[pos..pos + rel])
+    let mut pos = 0_usize;
+    while let Some(rest) = data.get(pos..) {
+        let Some(rel) = rest.windows(2).position(|w| w == b"\r\n") else { break };
+        let size = std::str::from_utf8(&rest[..rel])
             .ok()
             .and_then(|s| usize::from_str_radix(s.trim().split(';').next().unwrap_or("0"), 16).ok())
             .unwrap_or(0);
-        pos += rel + 2;
-        if size == 0 || pos + size > data.len() {
+        let Some(start) = pos.checked_add(rel + 2) else { break };
+        let Some(end) = start.checked_add(size) else { break };
+        if size == 0 {
             break;
         }
-        out.extend_from_slice(&data[pos..pos + size]);
-        pos += size + 2;
+        let Some(chunk) = data.get(start..end) else { break };
+        out.extend_from_slice(chunk);
+        pos = end.saturating_add(2);
     }
     out
 }
@@ -297,6 +302,7 @@ impl SttEngine for WhisperServerEngine {
             .spawn()
             .map_err(|err| AppError::Stt(format!("No se pudo iniciar el motor CUDA de Whisper ({err}).")))?;
 
+        crate::jobobject::bind_to_app_lifetime(&child);
         let started = Instant::now();
         loop {
             if let Ok(Some(code)) = child.try_wait() {
@@ -407,6 +413,15 @@ mod tests {
     #[test]
     fn dechunks_http_bodies() {
         assert_eq!(dechunk(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), b"hello world");
+    }
+
+    #[test]
+    fn dechunk_never_panics_on_bad_input() {
+        assert_eq!(dechunk(b"5\r\nhello"), b"hello"); // truncated right after the data
+        assert_eq!(dechunk(b"5\r\nhel"), b""); // shorter than announced
+        assert_eq!(dechunk(b"ffffffffffffffff\r\nx"), b""); // absurd size
+        assert_eq!(dechunk(b"zz\r\nabc"), b""); // not hex
+        assert_eq!(dechunk(b""), b"");
     }
 }
 

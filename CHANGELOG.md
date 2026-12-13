@@ -1,5 +1,27 @@
 # Cambios
 
+## 0.6.2
+
+Robustez de la grabación (probada con cierres forzados reales) y correcciones.
+
+- **Cierre forzado en plena grabación**: probado matando la grabación sin cerrarla. Al volver a abrir la app la
+  sesión se cierra sola y conserva su audio: se recuperan unos 24 de 25 s en Opus, MP3 y WAV (antes, unos 15 s en
+  Opus). El audio se vuelca a disco cada 2 s y Opus cierra una página Ogg por segundo.
+- **Al detener una grabación**, la sesión se cierra y se enlaza su audio antes de esperar a que termine la cola de
+  transcripción: si un modelo lento tarda minutos y la app se cierra, el audio ya no queda huérfano.
+- **Aviso si el audio no se puede guardar** (disco lleno, carpeta no disponible) en vez de seguir «grabando» sin
+  guardar nada.
+- **Los servidores de IA y de Whisper se cierran con la app** aunque se cierre de golpe (antes podían quedarse
+  ocupando memoria y gráfica). Probado matando el proceso.
+- Marcas de tiempo calculadas con la hora de captura del audio: un procesador ocupado ya no desplaza el audio.
+- Un fragmento que el motor no puede transcribir queda como tramo pendiente, en vez de perderse.
+- Un hueco largo en el audio (equipo suspendido) se rellena por bloques, sin riesgo de quedarse sin memoria.
+- Convertir un audio nunca sobrescribe otro archivo con el mismo nombre.
+- No se puede borrar la sesión que se está grabando; los borrados solo afectan a la carpeta de audio y van a la
+  Papelera de Windows.
+- «Mostrar en la carpeta» selecciona bien el archivo aunque la ruta tenga espacios.
+- La respuesta del motor de Whisper por gráfica nunca puede bloquear la transcripción por datos corruptos.
+
 ## 0.6.1
 
 - **Whisper con Vulkan**: aceleración por gráfica para tarjetas **AMD, Intel y NVIDIA** (además de CUDA en NVIDIA).

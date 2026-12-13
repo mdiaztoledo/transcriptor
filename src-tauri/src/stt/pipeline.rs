@@ -103,6 +103,10 @@ pub struct LiveSessionStatus {
     pub avg_latency_ms: u64,
     /// Speech audio waiting to be transcribed. Grows when the model is slower than real time.
     pub backlog_ms: u64,
+    /// The audio file could not be written (disk full, folder gone): the recording is
+    /// no longer being saved and the user must know at once.
+    #[serde(default)]
+    pub audio_write_failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -248,6 +252,7 @@ struct ActiveLivePipeline {
     latency_sum_ms: Arc<AtomicU64>,
     latency_count: Arc<AtomicU64>,
     backlog_ms: Arc<AtomicU64>,
+    audio_write_failed: Arc<AtomicBool>,
     audio: Option<Arc<AudioManager>>,
     pcm_tx: Option<Sender<ResampledAudioChunk>>,
     vad_handle: Option<JoinHandle<()>>,
@@ -526,10 +531,10 @@ impl LivePipelineManager {
         if let Some(handle) = pipeline.audio_writer_handle.take() {
             let _ = handle.join();
         }
-        if let Some(handle) = pipeline.stt_handle.take() {
-            let _ = handle.join();
-        }
 
+        // The recording is complete on disk now. Link it and close the session
+        // *before* waiting for the transcription queue, which can take minutes with a
+        // slow model: a crash or forced exit in that time must not orphan the audio.
         let duration_ms = active_elapsed_ms(&pipeline);
         // FLAC is recorded as a WAV and converted at the end; if that conversion
         // failed, the WAV is still the recording and must be linked, never dropped.
@@ -553,6 +558,11 @@ impl LivePipelineManager {
                     warn!(error = %err, session_id = %sid, "No se pudo finalizar la sesión en SQLite");
                 }
             }
+        }
+
+        // Finals still queued are transcribed and saved as the thread drains.
+        if let Some(handle) = pipeline.stt_handle.take() {
+            let _ = handle.join();
         }
 
         let segments = pipeline
@@ -596,6 +606,7 @@ fn empty_live_status() -> LiveSessionStatus {
         segments_count: 0,
         avg_latency_ms: 0,
         backlog_ms: 0,
+        audio_write_failed: false,
     }
 }
 
@@ -631,6 +642,7 @@ fn pipeline_to_status(p: &ActiveLivePipeline) -> LiveSessionStatus {
         segments_count,
         avg_latency_ms,
         backlog_ms: p.backlog_ms.load(Ordering::Acquire),
+        audio_write_failed: p.audio_write_failed.load(Ordering::Acquire),
     }
 }
 
@@ -705,12 +717,16 @@ fn spawn_pipeline_threads(
         [mic, lb]
     };
 
+    let audio_write_failed = Arc::new(AtomicBool::new(false));
     let (audio_writer_tx, audio_writer_handle) = if let Some(output) = audio_output_path.clone() {
         let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
+        let failed = Arc::clone(&audio_write_failed);
         let writer_handle = std::thread::Builder::new()
             .name("audio-writer".to_string())
             .spawn(move || {
-                run_audio_writer_thread(rx, &output, writer_channels);
+                if !run_audio_writer_thread(rx, &output, writer_channels) {
+                    failed.store(true, Ordering::Release);
+                }
             })
             .map_err(|err| {
                 AppError::Audio(format!(
@@ -864,6 +880,7 @@ fn spawn_pipeline_threads(
         latency_sum_ms,
         latency_count,
         backlog_ms,
+        audio_write_failed,
         audio,
         pcm_tx,
         vad_handle: Some(vad_handle),
@@ -1255,15 +1272,17 @@ fn run_vad_segmenter_thread(
 
 /// Mixes both channels into a mono WAV, placing every chunk at its timeline
 /// position so gaps and drift never shift one channel against the other.
-fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, channels: [bool; 2]) {
+/// Returns `false` if the audio could not be saved completely (the caller warns the UI).
+fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, channels: [bool; 2]) -> bool {
     let path = output.live_path();
     let mut sink = match AudioSink::create(&path, output.live_format(), output.bitrate_kbps) {
         Ok(s) => s,
         Err(err) => {
             warn!(error = %err, path = %path.display(), "No se pudo abrir el archivo de audio de la sesión");
-            return;
+            return false;
         }
     };
+    let mut write_ok = true;
 
     // Mix buffer starting at absolute sample `base`.
     let mut base: u64 = 0;
@@ -1275,22 +1294,25 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
     let active = channels;
 
     let mut since_checkpoint: u64 = 0;
+    // At most 1 s per write: a long gap (a stalled device, a suspended PC) is filled
+    // with silence in steps instead of one huge allocation.
+    let block_len = TARGET_SAMPLE_RATE as u64;
     let mut write_until = |mix: &mut VecDeque<f32>, base: &mut u64, upto: u64| -> bool {
-        if *base >= upto {
-            return true;
-        }
-        let n = usize::try_from(upto - *base).unwrap_or(0);
-        let block: Vec<f32> = (0..n).map(|_| mix.pop_front().unwrap_or(0.0)).collect();
-        if sink.write(&block).is_err() {
-            return false;
-        }
-        *base += n as u64;
-        since_checkpoint += n as u64;
-        // Flush every ~10 s so a crash or forced exit still leaves a playable file
-        // covering almost the whole recording.
-        if since_checkpoint >= 10 * u64::from(TARGET_SAMPLE_RATE) {
-            since_checkpoint = 0;
-            sink.checkpoint();
+        while *base < upto {
+            let n = usize::try_from((upto - *base).min(block_len)).unwrap_or(0);
+            let block: Vec<f32> = (0..n).map(|_| mix.pop_front().unwrap_or(0.0)).collect();
+            if let Err(err) = sink.write(&block) {
+                warn!(error = %err, "No se pudo escribir el audio de la sesión (¿disco lleno?)");
+                return false;
+            }
+            *base += n as u64;
+            since_checkpoint += n as u64;
+            // Flush every ~2 s so a crash or forced exit still leaves a playable file
+            // covering almost the whole recording (a flush is a few KB of disk I/O).
+            if since_checkpoint >= 2 * u64::from(TARGET_SAMPLE_RATE) {
+                since_checkpoint = 0;
+                sink.checkpoint();
+            }
         }
         true
     };
@@ -1300,7 +1322,7 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
         let start = chunk.start_sample.max(base);
         let skip = (start - chunk.start_sample) as usize;
         let end = chunk.start_sample + chunk.samples.len() as u64;
-        let needed = (end.saturating_sub(base)) as usize;
+        let needed = usize::try_from(end.saturating_sub(base)).unwrap_or(0);
         if mix.len() < needed {
             mix.resize(needed, 0.0);
         }
@@ -1321,22 +1343,27 @@ fn run_audio_writer_thread(rx: Receiver<WriterChunk>, output: &AudioOutput, chan
         };
         let upto = slowest.max(fastest.saturating_sub(WRITER_MAX_LAG_SAMPLES));
         if !write_until(&mut mix, &mut base, upto) {
-            return;
+            // Stop writing but keep what is on disk: fall through to close the file.
+            write_ok = false;
+            break;
         }
     }
 
-    let end = reached[0].max(reached[1]);
-    if !write_until(&mut mix, &mut base, end) {
-        return;
+    if write_ok {
+        let end = reached[0].max(reached[1]);
+        write_ok = write_until(&mut mix, &mut base, end);
     }
     drop(write_until);
 
     if let Err(err) = sink.finish() {
         warn!(error = %err, path = %path.display(), "Error al cerrar el audio de la sesión");
+        write_ok = false;
     }
     if let Err(err) = output.finalize() {
+        // The staging WAV is kept and linked by `stop()`: not a loss of audio.
         warn!(error = %err, "No se pudo convertir el audio de la sesión a su formato final");
     }
+    write_ok
 }
 
 /// Swaps the model in place. The old model is unloaded *before* the new one is loaded
@@ -1469,6 +1496,15 @@ fn run_stt_inference_thread(
             Ok(segs) => segs,
             Err(err) => {
                 warn!(error = %err, channel = ?job.channel, "Error en inferencia STT en tiempo real");
+                // The audio of a failed final is recorded: mark it as pending so it can
+                // be transcribed later instead of silently missing from the text.
+                if job.is_final {
+                    if let (Some(sid), Some(db_arc)) = (session_id.as_deref(), db.as_ref()) {
+                        if let Ok(mut guard) = db_arc.lock() {
+                            let _ = guard.add_gap(sid, job.start_ms, job.end_ms);
+                        }
+                    }
+                }
                 continue;
             }
         };
@@ -1589,7 +1625,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
         let p = path.clone();
         let out = AudioOutput { path: p, format: crate::audio::codec::AudioFormat::Wav, bitrate_kbps: 0 };
-        let handle = std::thread::spawn(move || run_audio_writer_thread(rx, &out, [true, true]));
+        let handle = std::thread::spawn(move || { run_audio_writer_thread(rx, &out, [true, true]); });
 
         // Mic speaks at samples 0..1000; loopback is silent (no packets) until 4000..5000.
         tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: 0, samples: vec![0.25; 1_000] }).expect("send");
@@ -1614,7 +1650,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
         let p = path.clone();
         let out = AudioOutput { path: p, format: crate::audio::codec::AudioFormat::Wav, bitrate_kbps: 0 };
-        let handle = std::thread::spawn(move || run_audio_writer_thread(rx, &out, [true, true]));
+        let handle = std::thread::spawn(move || { run_audio_writer_thread(rx, &out, [true, true]); });
         tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: 0, samples: vec![0.2; 800] }).expect("send");
         tx.send(WriterChunk { channel: AudioChannel::Loopback, start_sample: 0, samples: vec![0.3; 800] }).expect("send");
         drop(tx);
@@ -1652,6 +1688,184 @@ mod tests {
         reconfigure_engine(&mut engine, &mut loaded, &mut options, SttReconfigure { load: None, language: "fr".to_string(), reply: tx });
         assert_eq!(rx.recv().expect("reply"), Ok("solo-audio"));
         assert_eq!(options.language, "fr");
+    }
+
+    /// Records 6 s through the real pipeline (record-only, no STT model), stops it and
+    /// checks what matters most: the session is closed, linked to its audio, and the
+    /// file holds the whole recording.
+    fn record_through_pipeline(format: crate::audio::codec::AudioFormat) -> (String, crate::db::sessions::SessionSummaryRecord) {
+        let vad = PathBuf::from(std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA"))
+            .join("com.transcriptor.app")
+            .join("models")
+            .join("silero_vad.onnx");
+        assert!(vad.is_file(), "needs the Silero VAD model downloaded by the app");
+        let dir = std::env::temp_dir().join(format!("transcriptor_rec_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+        let session = db
+            .lock()
+            .expect("lock")
+            .create_session(&crate::db::sessions::CreateSessionInput {
+                title: "prueba".into(),
+                capture_mode: "micOnly".into(),
+                source_app: None,
+                stt_model: String::new(),
+                stt_engine: "solo-audio".into(),
+                language: "es".into(),
+                audio_path: None,
+                folder_id: None,
+            })
+            .expect("session");
+        let output = AudioOutput::new(&dir, &session.id, format, format.default_bitrate_kbps());
+        let config = LiveSessionConfig {
+            capture: CaptureConfig { mode: crate::audio::CaptureMode::MicOnly, ..CaptureConfig::default() },
+            model_id: String::new(),
+            language: "es".into(),
+            initial_prompt: None,
+            vad: VadConfig::default(),
+            enable_diarization: false,
+            partial_interval_ms: None,
+            session_title: None,
+            folder_id: None,
+            save_audio: true,
+            record_only: true,
+        };
+        let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
+        let sink: EventSink = Arc::new(|_| {});
+        let pipeline = spawn_pipeline_threads(
+            None,
+            Some(tx.clone()),
+            rx,
+            config,
+            ModelEngine::WhisperCpp,
+            PathBuf::new(),
+            vad,
+            None,
+            false,
+            sink,
+            None,
+            Some(session.id.clone()),
+            Some(Arc::clone(&db)),
+            Some(output),
+        )
+        .expect("pipeline");
+        let manager = LivePipelineManager::new();
+        *manager.active.lock().expect("lock") = Some(pipeline);
+        let tone: Vec<f32> = (0..16_000 * 6).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+        for (i, chunk) in tone.chunks(1_600).enumerate() {
+            tx.send(ResampledAudioChunk {
+                channel: AudioChannel::Mic,
+                samples_16k: chunk.to_vec(),
+                timestamp_ms: (i as u64 + 1) * 100,
+            })
+            .expect("send");
+        }
+        drop(tx);
+        let summary = manager.stop().expect("stop");
+        let path = summary.audio_path.expect("the recording must be linked");
+        let rec = db.lock().expect("lock").get_session_summary(&session.id).expect("summary");
+        (path, rec)
+    }
+
+    #[test]
+    #[ignore = "needs the Silero VAD model downloaded by the app"]
+    fn recording_is_linked_and_complete_for_every_format() {
+        use crate::audio::codec::{audio_duration_ms, AudioFormat};
+        for format in [AudioFormat::Opus, AudioFormat::Mp3, AudioFormat::Flac, AudioFormat::Wav] {
+            let (path, rec) = record_through_pipeline(format);
+            assert!(rec.ended_at.is_some(), "{format:?}: session must be closed");
+            assert_eq!(rec.audio_path.as_deref(), Some(path.as_str()), "{format:?}: audio must be linked");
+            assert_eq!(AudioFormat::from_path(Path::new(&path)), Some(format), "{format:?}: final format");
+            let ms = audio_duration_ms(Path::new(&path)).unwrap_or(0);
+            assert!((5_700..=6_300).contains(&ms), "{format:?}: expected ~6 s of audio, got {ms} ms");
+            if let Some(dir) = Path::new(&path).parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// The scenario the user fears most: the app dies in the middle of a recording.
+    /// The writer thread never gets to close the file, nobody calls `stop()`; on the
+    /// next start the session must be closed and its audio found and playable.
+    #[test]
+    #[ignore = "needs the Silero VAD model downloaded by the app"]
+    fn killed_recording_is_recovered_on_next_start() {
+        use crate::audio::codec::{audio_duration_ms, AudioFormat};
+        for format in [AudioFormat::Opus, AudioFormat::Mp3, AudioFormat::Wav] {
+            let vad = PathBuf::from(std::env::var("LOCALAPPDATA").expect("LOCALAPPDATA"))
+                .join("com.transcriptor.app").join("models").join("silero_vad.onnx");
+            assert!(vad.is_file(), "needs the Silero VAD model");
+            let dir = std::env::temp_dir().join(format!("transcriptor_kill_{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let db = Arc::new(Mutex::new(Database::open_in_memory().expect("db")));
+            let session = db.lock().expect("lock").create_session(&crate::db::sessions::CreateSessionInput {
+                title: "se corta".into(), capture_mode: "micOnly".into(), source_app: None, stt_model: String::new(),
+                stt_engine: "solo-audio".into(), language: "es".into(), audio_path: None, folder_id: None,
+            }).expect("session");
+            let output = AudioOutput::new(&dir, &session.id, format, format.default_bitrate_kbps());
+            let config = LiveSessionConfig {
+                capture: CaptureConfig { mode: crate::audio::CaptureMode::MicOnly, ..CaptureConfig::default() },
+                model_id: String::new(), language: "es".into(), initial_prompt: None, vad: VadConfig::default(),
+                enable_diarization: false, partial_interval_ms: None, session_title: None, folder_id: None,
+                save_audio: true, record_only: true,
+            };
+            let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
+            let pipeline = spawn_pipeline_threads(
+                None, Some(tx.clone()), rx, config, ModelEngine::WhisperCpp, PathBuf::new(), vad, None, false,
+                Arc::new(|_| {}), None, Some(session.id.clone()), Some(Arc::clone(&db)), Some(output),
+            ).expect("pipeline");
+            // 25 s of audio: past the 10 s checkpoints, so a crash leaves a flushed file.
+            let tone: Vec<f32> = (0..16_000 * 25).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+            for (i, chunk) in tone.chunks(1_600).enumerate() {
+                tx.send(ResampledAudioChunk { channel: AudioChannel::Mic, samples_16k: chunk.to_vec(), timestamp_ms: (i as u64 + 1) * 100 }).expect("send");
+            }
+            // Wait until the writer has flushed its checkpoints, then "kill the app":
+            // never call stop(), never join the threads, just leak the pipeline.
+            std::thread::sleep(Duration::from_millis(1500));
+            std::mem::forget(pipeline);
+
+            // --- next start of the app ---
+            assert!(db.lock().expect("lock").get_session_summary(&session.id).expect("s").ended_at.is_none());
+            crate::recover_stuck_sessions(&db.lock().expect("lock"), &dir);
+            let rec = db.lock().expect("lock").get_session_summary(&session.id).expect("summary");
+            assert!(rec.ended_at.is_some(), "{format:?}: the stuck session must be closed");
+            let path = rec.audio_path.clone().unwrap_or_else(|| panic!("{format:?}: the audio must be linked"));
+            let ms = audio_duration_ms(Path::new(&path)).unwrap_or(0);
+            assert!(ms >= 15_000, "{format:?}: expected most of the 25 s to survive the crash, got {ms} ms");
+            println!("{format:?}: recuperados {ms} ms de 25000 tras el cierre forzado");
+        }
+    }
+
+    #[test]
+    fn writer_reports_failure_instead_of_failing_silently() {
+        // A regular file where the audio folder should be: nothing can be created in it.
+        let blocker = std::env::temp_dir().join(format!("transcriptor_blocker_{}", uuid::Uuid::new_v4()));
+        std::fs::write(&blocker, b"x").expect("blocker");
+        let bad = blocker.join("a.wav");
+        let out = AudioOutput { path: bad, format: crate::audio::codec::AudioFormat::Wav, bitrate_kbps: 0 };
+        let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
+        tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: 0, samples: vec![0.1; 1600] }).expect("send");
+        drop(tx);
+        assert!(!run_audio_writer_thread(rx, &out, [true, false]), "a file that cannot be created must be reported");
+        let _ = std::fs::remove_file(blocker);
+    }
+
+    #[test]
+    fn writer_fills_a_long_gap_in_small_steps() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_gap_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("g.wav");
+        let out = AudioOutput { path: path.clone(), format: crate::audio::codec::AudioFormat::Wav, bitrate_kbps: 0 };
+        let (tx, rx) = crossbeam_channel::unbounded::<WriterChunk>();
+        tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: 0, samples: vec![0.2; 1600] }).expect("send");
+        // 10 minutes later (a suspended PC): the hole must become silence, not a crash.
+        let later = 16_000 * 600;
+        tx.send(WriterChunk { channel: AudioChannel::Mic, start_sample: later, samples: vec![0.2; 1600] }).expect("send");
+        drop(tx);
+        assert!(run_audio_writer_thread(rx, &out, [true, false]));
+        let n = hound::WavReader::open(&path).expect("wav").duration() as u64;
+        assert_eq!(n, later + 1600);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

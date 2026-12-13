@@ -137,6 +137,9 @@ pub struct RawAudioChunk {
     pub channel: AudioChannel,
     pub samples_mono: Vec<f32>,
     pub sample_rate: u32,
+    /// When WASAPI delivered the packet. Stamped on the capture thread so a busy
+    /// resampler thread never makes a delay look like a gap in the audio.
+    pub captured_at: std::time::Instant,
 }
 
 /// Decodes raw interleaved PCM/IEEE-float bytes into clamped mono `f32` samples.

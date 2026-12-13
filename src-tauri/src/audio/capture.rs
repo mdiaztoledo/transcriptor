@@ -1006,6 +1006,7 @@ fn pump_wasapi_stream(
                         channel,
                         samples_mono,
                         sample_rate: stream.sample_rate,
+                        captured_at: std::time::Instant::now(),
                     })
                     .is_err()
             {
@@ -1149,7 +1150,11 @@ fn run_prep_thread(
                         .try_send(ResampledAudioChunk {
                             channel: chunk.channel,
                             samples_16k: resampled,
-                            timestamp_ms: session_started.elapsed().as_millis() as u64,
+                            // Capture time, not processing time (see RawAudioChunk).
+                            timestamp_ms: chunk
+                                .captured_at
+                                .saturating_duration_since(session_started)
+                                .as_millis() as u64,
                         })
                         .is_err()
                     {

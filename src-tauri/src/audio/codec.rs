@@ -245,7 +245,17 @@ impl AudioSink {
                     offset += OPUS_FRAME;
                     // Granule positions are always expressed at 48 kHz in Ogg Opus.
                     *granule += (OPUS_FRAME as u64) * 48_000 / u64::from(OPUS_RATE);
-                    ogg.write_packet(packet_buf[..n].to_vec(), *serial, PacketWriteEndInfo::NormalPacket, *granule)
+                    // Close an Ogg page every second. Packets only reach the file once
+                    // their page is complete, so long pages would lose up to ~5 s on a
+                    // crash; one page per second costs ~0.3 kbps.
+                    let frames_per_page = u64::from(OPUS_RATE) / OPUS_FRAME as u64;
+                    let packet_no = *granule / ((OPUS_FRAME as u64) * 48_000 / u64::from(OPUS_RATE));
+                    let end = if packet_no.is_multiple_of(frames_per_page) {
+                        PacketWriteEndInfo::EndPage
+                    } else {
+                        PacketWriteEndInfo::NormalPacket
+                    };
+                    ogg.write_packet(packet_buf[..n].to_vec(), *serial, end, *granule)
                         .map_err(|e| audio_err("Error escribiendo Opus", e))?;
                 }
                 pending.drain(..offset);
@@ -576,9 +586,16 @@ pub fn transcode_file(
     let (samples, _) = decode_audio_file(src)?;
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "audio".to_string());
     std::fs::create_dir_all(dest_dir)?;
-    let dest = dest_dir.join(format!("{stem}.{}", format.extension()));
-    if dest == src {
+    let ext = format.extension();
+    if AudioFormat::from_path(src) == Some(format) {
         return Err(AppError::Audio("El audio ya tiene ese formato.".to_string()));
+    }
+    // Never overwrite another file (it may be the audio of a different session).
+    let mut dest = dest_dir.join(format!("{stem}.{ext}"));
+    let mut n = 1;
+    while dest.exists() {
+        dest = dest_dir.join(format!("{stem}-{n}.{ext}"));
+        n += 1;
     }
     let mut sink = AudioSink::create(&dest, format, bitrate_kbps)?;
     for chunk in samples.chunks(16_000) {
@@ -736,6 +753,22 @@ mod tests {
         let (samples, _) = decode_audio_file(&path).expect("a truncated file must still decode");
         assert!(samples.len() > 16_000 * 5, "expected most of the audio, got {} samples", samples.len());
         assert!(audio_duration_ms(&path).unwrap_or(0) > 5_000);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcoding_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_noover_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let src = dir.join("reunion.wav");
+        let mut sink = AudioSink::create(&src, AudioFormat::Wav, 0).expect("sink");
+        sink.write(&tone(1)).expect("write");
+        sink.finish().expect("finish");
+        let other = dir.join("reunion.opus");
+        std::fs::write(&other, b"audio de otra sesion").expect("other");
+        let (dest, _) = transcode_file(&src, &dir, AudioFormat::Opus, 24).expect("transcode");
+        assert_ne!(dest, other);
+        assert_eq!(std::fs::read(&other).expect("read"), b"audio de otra sesion");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -174,15 +174,19 @@ pub fn update_session(
 
 #[tauri::command]
 pub async fn delete_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
+    // Deleting the session being recorded would break the live pipeline's inserts.
+    ensure_not_live(&state, std::slice::from_ref(&session_id))?;
+    let audio_dir = state.audio_dir.clone();
     let db_arc = Arc::clone(&state.db);
     tokio::task::spawn_blocking(move || {
         let mut db = db_arc.lock().map_err(|_| {
             AppError::Database("No se pudo acceder a la base de datos.".to_string())
         })?;
         if let Some(audio_path) = db.delete_session(&session_id)? {
+            // Only files inside the audio folder are ever deleted, and to the Recycle Bin.
             let path = PathBuf::from(audio_path);
-            if path.is_file() {
-                let _ = std::fs::remove_file(path);
+            if path.is_file() && crate::paths::is_within(&path, &audio_dir) {
+                let _ = remove_audio_files(vec![path.to_string_lossy().into_owned()]);
             }
         }
         Ok::<(), AppError>(())
@@ -693,6 +697,14 @@ pub async fn reveal_session_audio(state: State<'_, AppState>, session_id: Option
     let mut cmd = std::process::Command::new("explorer.exe");
     match path.filter(|p| std::path::Path::new(p).is_file()) {
         Some(file) => {
+            // Explorer parses its own command line: the path must be quoted as a whole,
+            // which `arg` does not do for "/select,<path with spaces>".
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.raw_arg(format!("/select,\"{file}\""));
+            }
+            #[cfg(not(windows))]
             cmd.arg(format!("/select,{file}"));
         }
         None => {

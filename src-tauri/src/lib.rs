@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod error;
 pub mod export;
 pub mod models;
+mod jobobject;
 pub mod paths;
 pub mod security;
 pub mod stt;
@@ -153,7 +154,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
 /// Closes sessions a crash left "in progress". Live recordings link their audio only
 /// when they stop, so the file is looked up by session id and linked here: the audio
 /// is the most important part of a session and must survive a crash.
-fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path) {
+pub(crate) fn recover_stuck_sessions(db: &Database, audio_dir: &std::path::Path) {
     let Ok(stuck) = db.unfinished_sessions(None) else {
         return;
     };

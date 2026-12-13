@@ -612,6 +612,13 @@ export function RecorderView() {
             Avisa a los participantes antes de grabar o transcribir una conversación. Todo se procesa en este equipo.
           </Banner>
         )}
+        {isLive && live.status.audioWriteFailed && (
+          <Banner tone="error">
+            No se está guardando el audio de esta grabación (¿disco lleno o carpeta de audio no disponible?). Libera
+            espacio o cambia la carpeta en Ajustes → Almacenamiento y vuelve a grabar. Lo ya grabado sigue en el
+            archivo de la sesión.
+          </Banner>
+        )}
         {isLive && live.status.backlogMs > 8_000 && (
           <Banner tone="warning">
             El modelo no da abasto: hay {Math.round(live.status.backlogMs / 1000)} s de conversación pendientes de

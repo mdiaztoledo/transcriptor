@@ -59,6 +59,8 @@ export interface LiveSessionStatus {
   avgLatencyMs: number;
   /** Speech audio waiting to be transcribed; grows when the model is slower than real time. */
   backlogMs: number;
+  /** The audio file could not be written (disk full, folder gone): it is not being saved. */
+  audioWriteFailed?: boolean;
 }
 
 export interface LiveSessionSummary {
