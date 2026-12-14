@@ -26,6 +26,10 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 pub struct ModelDownloader {
     controls: Mutex<HashMap<String, Arc<AtomicU8>>>,
     states: Mutex<HashMap<String, DownloadState>>,
+    /// One lock per model id: two downloads of the same model would write the same
+    /// `.part` file at once and corrupt it (the wizard, a library question and the
+    /// startup prefetch can all ask for the same model).
+    in_flight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for ModelDownloader {
@@ -39,6 +43,7 @@ impl ModelDownloader {
         Self {
             controls: Mutex::new(HashMap::new()),
             states: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -99,6 +104,17 @@ impl ModelDownloader {
                 "El modelo '{model_id}' no existe en el catálogo descargable."
             ))
         })?;
+
+        // A second request for a model already downloading waits for the first one,
+        // then finds it installed (download_entry_to_dir returns at once in that case).
+        let gate = {
+            let mut map = self
+                .in_flight
+                .lock()
+                .map_err(|_| AppError::Model("No se pudo acceder al controlador de descargas.".to_string()))?;
+            Arc::clone(map.entry(model_id.to_string()).or_default())
+        };
+        let _only_one = gate.lock().await;
 
         let control = {
             let mut guard = self.controls.lock().map_err(|_| {
@@ -742,6 +758,63 @@ fn emit_progress(app: Option<&AppHandle>, event: DownloadProgressEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real download of the small library-search model into an empty folder, through
+    /// the same code the app uses. Run manually: `cargo test --lib real_e5 -- --ignored`.
+    #[test]
+    #[ignore = "downloads ~118 MB from Hugging Face"]
+    fn real_e5_download_and_embedding_works() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_e5_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let registry = dir.join("models_registry.json");
+        let entry = crate::models::catalog::find_catalog_entry(EMBEDDING_E5_SMALL_MODEL_ID).expect("entry");
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let path = rt
+            .block_on(download_entry_to_dir(&entry, &dir, &registry, None, None))
+            .expect("download");
+        assert!(path.is_file(), "model file must exist");
+        assert!(dir.join("multilingual-e5-small").join("tokenizer.json").is_file(), "tokenizer must come with it");
+        let provider = crate::ai::embeddings::LocalOnnxEmbeddingProvider::load(&path).expect("loads");
+        use crate::ai::embeddings::EmbeddingProvider;
+        let a = rt.block_on(provider.embed_query("presupuesto del año que viene")).expect("embed a");
+        let b = rt.block_on(provider.embed_query("cuánto dinero tenemos para 2027")).expect("embed b");
+        let c = rt.block_on(provider.embed_query("la receta de la tortilla de patatas")).expect("embed c");
+        let cos = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>();
+        println!("dim {} · similar {:.3} · distinto {:.3}", a.len(), cos(&a, &b), cos(&a, &c));
+        assert_eq!(a.len(), 384);
+        assert!(cos(&a, &b) > cos(&a, &c), "related sentences must be closer than unrelated ones");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The scenario the wizard creates: the same model requested twice at once (startup
+    /// prefetch + wizard + a library question). Must download once, intact.
+    #[test]
+    #[ignore = "downloads ~118 MB from Hugging Face"]
+    fn two_simultaneous_downloads_of_one_model_do_not_corrupt_it() {
+        let dir = std::env::temp_dir().join(format!("transcriptor_dup_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let registry = dir.join("models_registry.json");
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let dl = std::sync::Arc::new(ModelDownloader::new());
+        let (d1, d2) = (dl.clone(), dl.clone());
+        let (r1, r2) = (dir.clone(), registry.clone());
+        let (r3, r4) = (dir.clone(), registry.clone());
+        let started = std::time::Instant::now();
+        let (a, b) = rt.block_on(async move {
+            let t1 = tokio::spawn(async move { d1.download_model(EMBEDDING_E5_SMALL_MODEL_ID, &r1, &r2, None).await });
+            let t2 = tokio::spawn(async move { d2.download_model(EMBEDDING_E5_SMALL_MODEL_ID, &r3, &r4, None).await });
+            (t1.await.expect("join"), t2.await.expect("join"))
+        });
+        let (a, b) = (a.expect("first download"), b.expect("second download must not fail"));
+        assert_eq!(a, b);
+        assert!(!dir.join("multilingual-e5-small").join("model_quantized.onnx.part").exists(), "no leftover partial file");
+        let provider = crate::ai::embeddings::LocalOnnxEmbeddingProvider::load(&a).expect("the file must be intact and load");
+        use crate::ai::embeddings::EmbeddingProvider;
+        let v = rt.block_on(provider.embed_query("prueba")).expect("embeds");
+        assert_eq!(v.len(), 384);
+        println!("dos peticiones simultáneas -> un archivo íntegro en {:.1} s", started.elapsed().as_secs_f32());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[cfg(windows)]
     #[test]

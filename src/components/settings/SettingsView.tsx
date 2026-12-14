@@ -10,6 +10,7 @@ import {
   Monitor,
   RotateCcw,
   Settings2,
+  Sparkles,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -729,6 +730,14 @@ export function SettingsView() {
             </div>
           ) : settingsTab === "general" ? (
             <section className="panel">
+              <Row
+                title="Asistente de configuración"
+                description="Vuelve a elegir, según tu equipo, el modelo de transcripción, el asistente de IA y la búsqueda en la biblioteca, y descarga lo necesario."
+              >
+                <button type="button" className="btn" onClick={() => useAppStore.getState().setSetupOpen(true)}>
+                  <Sparkles className="h-3.5 w-3.5" /> Abrir el asistente
+                </button>
+              </Row>
               <Row
                 title="Aceleración por gráfica"
                 description={

@@ -135,6 +135,196 @@ pub async fn test_ai_profile_connection(
     })
 }
 
+/// Result of sending one tiny real request with the profile's own model and settings.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeResult {
+    pub ok: bool,
+    /// What the user should read: success, or the reason and how to fix it.
+    pub message: String,
+    /// The model's short reply, as proof the round trip works.
+    pub reply: Option<String>,
+    /// Some providers only accept one temperature: when the requested one is refused
+    /// and 1.0 works, this says so and the UI offers to apply it.
+    pub suggested_temperature: Option<f32>,
+    pub elapsed_ms: u64,
+}
+
+fn looks_like_temperature_refusal(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("temperature") && (e.contains("support") || e.contains("only") || e.contains("unsupported") || e.contains("must be") || e.contains("invalid") || e.contains("not allowed"))
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Sends a tiny chat request with the model, temperature and token limit the profile
+/// will really use, so a misconfiguration shows up when it is set up, not later in
+/// the middle of a summary. Listing models (the connection test) does not prove that.
+#[tauri::command]
+pub async fn probe_ai_model(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    provider_kind: String,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    temperature: f32,
+    timeout_secs: Option<u64>,
+) -> Result<ModelProbeResult, AppError> {
+    let started = std::time::Instant::now();
+    let kind = ProviderKind::parse(&provider_kind)?;
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Ok(ModelProbeResult {
+            ok: false,
+            message: "Elige o escribe un modelo antes de probarlo.".to_string(),
+            reply: None,
+            suggested_temperature: None,
+            elapsed_ms: 0,
+        });
+    }
+    let explicit_key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(ToString::to_string);
+    let key = match explicit_key {
+        Some(k) => Some(k),
+        None => match profile_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => secret_store::get_api_key(pid)?,
+            None => None,
+        },
+    };
+    let mut base = base_url.trim().trim_end_matches('/').to_string();
+    // The built-in local engine is started on demand, like a real question would.
+    if profile_id.as_deref() == Some(crate::ai::local_llm::LOCAL_PROFILE_ID) {
+        let mut profile = {
+            let db = state.db.lock().map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
+            db.get_ai_profile(crate::ai::local_llm::LOCAL_PROFILE_ID)?
+        };
+        profile.model = model.clone();
+        let (resolved, _) = resolve_runtime_profile(&state, profile).await?;
+        base = resolved.base_url;
+    }
+    let request = |temp: f32| ChatRequest {
+        base_url: base.clone(),
+        api_key: key.clone(),
+        model: model.clone(),
+        messages: vec![ChatMessage { role: ChatRole::User, content: "Responde solo con la palabra: listo".to_string() }],
+        temperature: temp,
+        // Reasoning models spend tokens thinking before they answer: too small a limit
+        // would look like a broken model. 256 is still a tiny, cheap question.
+        max_tokens: 256,
+        timeout_secs: timeout_secs.unwrap_or(60).clamp(10, 180),
+    };
+    let provider = provider_for_kind(kind);
+    let first = provider
+        .stream_chat(request(temperature), Arc::new(std::sync::atomic::AtomicBool::new(false)), Box::new(|_| {}))
+        .await;
+    let elapsed = |s: std::time::Instant| u64::try_from(s.elapsed().as_millis()).unwrap_or(u64::MAX);
+    match first {
+        Ok(text) => Ok(ModelProbeResult {
+            ok: true,
+            message: format!("El modelo responde correctamente ({:.1} s).", started.elapsed().as_secs_f32()),
+            reply: Some(text.trim().chars().take(80).collect()),
+            suggested_temperature: None,
+            elapsed_ms: elapsed(started),
+        }),
+        Err(err) => {
+            let text = err.to_string();
+            // Common with recent cloud reasoning models: only the default temperature.
+            if (temperature - 1.0).abs() > f32::EPSILON && looks_like_temperature_refusal(&text) {
+                let retry = provider
+                    .stream_chat(request(1.0), Arc::new(std::sync::atomic::AtomicBool::new(false)), Box::new(|_| {}))
+                    .await;
+                if let Ok(reply) = retry {
+                    return Ok(ModelProbeResult {
+                        ok: false,
+                        message: format!(
+                            "Este modelo no acepta la temperatura {temperature:.1}; con 1.0 sí funciona. Cámbiala a 1.0 para poder usarlo."
+                        ),
+                        reply: Some(reply.trim().chars().take(80).collect()),
+                        suggested_temperature: Some(1.0),
+                        elapsed_ms: elapsed(started),
+                    });
+                }
+            }
+            Ok(ModelProbeResult {
+                ok: false,
+                message: format!("El modelo no respondió: {text}"),
+                reply: None,
+                suggested_temperature: None,
+                elapsed_ms: elapsed(started),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::looks_like_temperature_refusal;
+    use crate::ai::{provider_for_kind, ChatMessage, ChatRequest, ChatRole, ProviderKind};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A fake OpenAI endpoint that, like GPT-5 / o-series, only accepts temperature 1.
+    /// Checks the real request/response path the probe relies on.
+    #[test]
+    fn a_model_that_only_accepts_temperature_one_is_detected() {
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { break };
+                    let mut buf = vec![0_u8; 16_384];
+                    let mut req = String::new();
+                    loop {
+                        match tokio::time::timeout(std::time::Duration::from_millis(200), sock.read(&mut buf)).await {
+                            Ok(Ok(n)) if n > 0 => req.push_str(&String::from_utf8_lossy(&buf[..n])),
+                            _ => break,
+                        }
+                        if let Some(i) = req.find("\r\n\r\n") {
+                            let len = req[..i].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            if req.len() >= i + 4 + len { break; }
+                        }
+                    }
+                    let resp = if req.contains("\"temperature\":1.0") || req.contains("\"temperature\":1,") || req.contains("\"temperature\":1}") {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"listo\"}}]}\n\ndata: [DONE]\n\n";
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len())
+                    } else {
+                        let body = "{\"error\":{\"message\":\"Unsupported value: 'temperature' does not support 0.3 with this model. Only the default (1) value is supported.\",\"type\":\"invalid_request_error\"}}";
+                        format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+            let provider = provider_for_kind(ProviderKind::OpenAi);
+            let req = |t: f32| ChatRequest {
+                base_url: format!("http://{addr}/v1"),
+                api_key: Some("sk-test".into()),
+                model: "gpt-5".into(),
+                messages: vec![ChatMessage { role: ChatRole::User, content: "hola".into() }],
+                temperature: t,
+                max_tokens: 16,
+                timeout_secs: 10,
+            };
+            let err = provider.stream_chat(req(0.3), Arc::new(AtomicBool::new(false)), Box::new(|_| {})).await.expect_err("0.3 refused");
+            assert!(looks_like_temperature_refusal(&err.to_string()), "{err}");
+            let ok = provider.stream_chat(req(1.0), Arc::new(AtomicBool::new(false)), Box::new(|_| {})).await.expect("1.0 accepted");
+            assert_eq!(ok.trim(), "listo");
+        });
+    }
+
+    #[test]
+    fn recognises_temperature_refusals_from_real_providers() {
+        // OpenAI o-series / GPT-5 style
+        assert!(looks_like_temperature_refusal(
+            "OpenAI devolvió HTTP 400: Unsupported value: 'temperature' does not support 0.3 with this model. Only the default (1) value is supported."
+        ));
+        assert!(looks_like_temperature_refusal("invalid temperature: must be 1"));
+        assert!(!looks_like_temperature_refusal("Autenticación rechazada (HTTP 401)"));
+        assert!(!looks_like_temperature_refusal("Endpoint o modelo no encontrado (HTTP 404)"));
+    }
+}
+
 // --- Prompt Templates ---
 
 #[tauri::command]

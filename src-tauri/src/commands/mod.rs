@@ -5,5 +5,6 @@ pub mod library;
 pub mod models;
 pub mod rag;
 pub mod settings;
+pub mod setup;
 pub mod stt;
 pub mod system;

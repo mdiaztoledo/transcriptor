@@ -18,6 +18,10 @@ MIT, ver [LICENSE](LICENSE). Los componentes de terceros y sus licencias están 
 - **Biblioteca**: carpetas, etiquetas, favoritas, archivo y papelera, búsqueda de texto completo (transcripciones y documentos), notas con marca de tiempo, edición de fragmentos y hablantes, exportación a TXT, Markdown, SRT, VTT y JSON.
 - **Asistente de IA**: actas, resúmenes, tareas, traducción de sesiones y preguntas sobre una o varias reuniones. Usa Ollama, LM Studio, cualquier API compatible con OpenAI, Anthropic o Gemini, o un **modelo local integrado** (llama.cpp) descargable desde el catálogo o desde Hugging Face. Las claves de API se guardan en el Administrador de credenciales de Windows.
 
+## Primer uso
+
+Al abrir la aplicación por primera vez, un **asistente de configuración** te hace dos preguntas (calidad de la transcripción y dónde quieres la IA), mira tu equipo, te propone lo que conviene instalar con su tamaño, y lo descarga y configura. Puedes volver a abrirlo en **Ajustes → General**.
+
 ## Instalación
 
 Descarga el instalador desde la sección **[Releases](../../releases)**:

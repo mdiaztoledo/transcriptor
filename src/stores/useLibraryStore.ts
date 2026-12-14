@@ -11,6 +11,7 @@ import {
   retranscribeSession,
   transcribePendingGaps,
   tagSessions,
+  setTagsOnSessions,
   trashSessions,
   createFolder,
   createNote,
@@ -114,6 +115,8 @@ interface LibraryStoreState {
   emptyTrashAction: () => Promise<void>;
   moveToFolder: (ids: string[], folderId: string | null) => Promise<void>;
   tagMany: (ids: string[], tagId: string) => Promise<void>;
+  /** Several tags added and/or removed on several sessions at once. */
+  setTagsMany: (ids: string[], add: string[], remove: string[]) => Promise<void>;
   finalizeStuck: (sessionId: string) => Promise<void>;
   revealAudio: (sessionId: string | null) => Promise<void>;
   retranscribe: (params: {
@@ -385,6 +388,18 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     tagMany: async (ids, tagId) => {
       const tag = get().tags.find((t) => t.id === tagId);
       await mutate(() => tagSessions(ids, tagId), `Etiqueta #${tag?.name ?? ""} añadida.`);
+    },
+
+    setTagsMany: async (ids, add, remove) => {
+      const names = (list: string[]) => list.map((id) => `#${get().tags.find((t) => t.id === id)?.name ?? ""}`).join(" ");
+      const parts = [
+        add.length ? `añadidas ${names(add)}` : "",
+        remove.length ? `quitadas ${names(remove)}` : "",
+      ].filter(Boolean);
+      await mutate(
+        () => setTagsOnSessions(ids, add, remove),
+        `${ids.length === 1 ? "1 sesión" : `${ids.length} sesiones`}: ${parts.join(", ")}.`
+      );
     },
 
     finalizeStuck: async (sessionId) => {

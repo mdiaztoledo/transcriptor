@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Database, RefreshCw, Settings2, Trash2, X } from "lucide-react";
+import { save } from "@tauri-apps/plugin-dialog";
+import { Check, Copy, Database, Download, Edit3, MessageSquarePlus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
+import { formatTauriError, saveLibraryConversation } from "../../lib/tauri";
 import { useAiStore } from "../../stores/useAiStore";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
@@ -20,9 +22,9 @@ function EmbeddingSettings({ onClose }: { onClose: () => void }) {
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const models = useModelsStore((s) => s.models);
   const { embeddingSettings, saveSettingsAction } = useRagStore();
-  const [providerKind, setProviderKind] = useState<EmbeddingProviderKind>(embeddingSettings?.providerKind ?? "ollama");
-  const [baseUrl, setBaseUrl] = useState(embeddingSettings?.baseUrl ?? PROVIDER_DEFAULTS.ollama.url);
-  const [model, setModel] = useState(embeddingSettings?.model ?? PROVIDER_DEFAULTS.ollama.model);
+  const [providerKind, setProviderKind] = useState<EmbeddingProviderKind>(embeddingSettings?.providerKind ?? "localOnnx");
+  const [baseUrl, setBaseUrl] = useState(embeddingSettings?.baseUrl ?? PROVIDER_DEFAULTS.localOnnx.url);
+  const [model, setModel] = useState(embeddingSettings?.model ?? PROVIDER_DEFAULTS.localOnnx.model);
   const [apiKey, setApiKey] = useState("");
   const [chunkMax, setChunkMax] = useState(embeddingSettings?.chunkMaxChars ?? 900);
   const [chunkOverlap, setChunkOverlap] = useState(embeddingSettings?.chunkOverlapChars ?? 150);
@@ -140,6 +142,13 @@ export function GlobalRagPanel() {
     streamingText,
     notice,
     error,
+    conversations,
+    activeConversationId,
+    openConversation,
+    newConversation,
+    renameConversation,
+    removeConversation,
+    exportConversation,
     loadInitial,
     updateFilters,
     resetFilters,
@@ -150,6 +159,39 @@ export function GlobalRagPanel() {
     clearMessages,
   } = useRagStore();
   const [showSettings, setShowSettings] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const busy = Boolean(activeRequestId);
+
+  const copyConversation = async () => {
+    if (!activeConversationId) return;
+    const md = await exportConversation(activeConversationId);
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setExportMsg("No se pudo usar el portapapeles.");
+    }
+  };
+
+  const saveConversation = async () => {
+    const conv = conversations.find((c) => c.id === activeConversationId);
+    if (!conv) return;
+    const safe = conv.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "consulta";
+    const path = await save({ title: "Guardar la consulta", defaultPath: `${safe}.md`, filters: [{ name: "Markdown", extensions: ["md"] }] });
+    if (!path) return;
+    try {
+      const saved = await saveLibraryConversation(conv.id, path);
+      setExportMsg(`Guardada en ${saved}`);
+    } catch (err) {
+      setExportMsg(formatTauriError(err));
+    }
+  };
   const { ref } = useStickToBottom<HTMLDivElement>(`${messages.length}:${streamingText.length}`);
 
   useEffect(() => {
@@ -174,8 +216,93 @@ export function GlobalRagPanel() {
   const notIndexed = (indexStats?.indexedSessions ?? 0) < (indexStats?.totalSessions ?? 0);
   const hasFilters = Boolean(filters.folderId || filters.tagId || filters.fromDate);
 
+  const active = conversations.find((c) => c.id === activeConversationId) ?? null;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1">
+      {/* Saved conversations: each keeps its own messages and set of documents. */}
+      <aside className="flex w-56 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-950/40">
+        <div className="p-2">
+          <button type="button" className="btn btn-sm w-full" disabled={busy} onClick={() => void newConversation()}>
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            Nueva consulta
+          </button>
+        </div>
+        <ul className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" aria-label="Consultas guardadas">
+          {conversations.length === 0 && (
+            <li className="px-2 py-3 text-[11px] text-zinc-500">Las consultas se guardan solas al hacer la primera pregunta.</li>
+          )}
+          {conversations.map((c) => {
+            const isActive = c.id === activeConversationId;
+            return (
+              <li key={c.id} className={`group rounded-md ${isActive ? "bg-white shadow-sm dark:bg-zinc-800" : "hover:bg-white/70 dark:hover:bg-zinc-800/60"}`}>
+                {renamingId === c.id ? (
+                  <input
+                    autoFocus
+                    className="input h-7 w-full text-xs"
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        void renameConversation(c.id, renameDraft.trim() || c.title);
+                        setRenamingId(null);
+                      }
+                      if (e.key === "Escape") setRenamingId(null);
+                    }}
+                    onBlur={() => setRenamingId(null)}
+                    aria-label="Nombre de la consulta"
+                  />
+                ) : (
+                  <div className="flex items-center">
+                    <button
+                      type="button"
+                      disabled={busy && !isActive}
+                      onClick={() => void openConversation(c.id)}
+                      className="min-w-0 flex-1 px-2 py-1.5 text-left"
+                      title={c.title}
+                    >
+                      <span className={`block truncate text-xs ${isActive ? "font-semibold" : ""}`}>{c.title}</span>
+                      <span className="block text-[10px] text-zinc-500">
+                        {c.messageCount} mensajes{c.filters.folderId || c.filters.tagId || c.filters.fromDate ? " · filtrada" : ""}
+                      </span>
+                    </button>
+                    <div className="hidden shrink-0 pr-1 group-hover:flex group-focus-within:flex">
+                      <button
+                        type="button"
+                        className="icon-btn h-6 w-6"
+                        title="Renombrar"
+                        onClick={() => {
+                          setRenamingId(c.id);
+                          setRenameDraft(c.title);
+                        }}
+                      >
+                        <Edit3 className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn h-6 w-6 ${confirmDelete === c.id ? "text-red-600" : ""}`}
+                        title={confirmDelete === c.id ? "Pulsa otra vez para borrar" : "Borrar la consulta"}
+                        disabled={busy && isActive}
+                        onClick={() => {
+                          if (confirmDelete === c.id) {
+                            void removeConversation(c.id);
+                            setConfirmDelete(null);
+                          } else setConfirmDelete(c.id);
+                        }}
+                        onBlur={() => setConfirmDelete((x) => (x === c.id ? null : x))}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </aside>
+
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-900">
         <select className="input w-auto" value={filters.folderId ?? ""} onChange={(e) => updateFilters({ folderId: e.target.value || null })} aria-label="Carpeta">
           <option value="">Todas las carpetas</option>
@@ -236,17 +363,30 @@ export function GlobalRagPanel() {
             {reindexing ? <Spinner /> : <RefreshCw className="h-3.5 w-3.5" />}
             {reindexing ? "Indexando…" : notIndexed ? "Indexar biblioteca" : "Reindexar"}
           </button>
-          <button type="button" className="icon-btn" title="Borrar historial" disabled={messages.length === 0 || Boolean(activeRequestId)} onClick={() => void clearGlobalHistory()}>
-            <Trash2 className="h-3.5 w-3.5" />
+          <button type="button" className="icon-btn" title="Copiar la consulta (Markdown)" disabled={!active || messages.length === 0} onClick={() => void copyConversation()}>
+            {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+          </button>
+          <button type="button" className="icon-btn" title="Guardar la consulta como archivo" disabled={!active || messages.length === 0} onClick={() => void saveConversation()}>
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" className="icon-btn" title="Vaciar esta consulta" disabled={messages.length === 0 || busy} onClick={() => void clearGlobalHistory()}>
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
       {showSettings && <EmbeddingSettings onClose={() => setShowSettings(false)} />}
 
-      {(notice || error) && (
+      {(notice || error || exportMsg) && (
         <div className="shrink-0 px-4 pt-2">
-          <StoreMessages notice={notice} error={error} onClear={clearMessages} />
+          <StoreMessages
+            notice={notice ?? exportMsg}
+            error={error}
+            onClear={() => {
+              clearMessages();
+              setExportMsg(null);
+            }}
+          />
         </div>
       )}
 
@@ -311,6 +451,7 @@ export function GlobalRagPanel() {
           onStop={() => void stopGlobalStream()}
         />
       </div>
+    </div>
     </div>
   );
 }

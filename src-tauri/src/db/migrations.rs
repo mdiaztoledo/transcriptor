@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 use crate::ai::prompts::builtin_prompt_templates;
 use crate::error::AppError;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 7;
+pub const LATEST_SCHEMA_VERSION: i64 = 8;
 
 const MIGRATION_0_NAME: &str = "initial_bootstrap";
 const MIGRATION_1_NAME: &str = "phase4_core_schema_fts5_vec";
@@ -14,6 +14,7 @@ const MIGRATION_4_NAME: &str = "phase7_app_settings_and_audio_retention";
 const MIGRATION_5_NAME: &str = "v0_3_trash_archive_clean_labels_startup";
 const MIGRATION_6_NAME: &str = "v0_4_documents_fts_quick_summary";
 const MIGRATION_7_NAME: &str = "v0_5_audio_formats_acceleration_gaps";
+const MIGRATION_8_NAME: &str = "v0_7_library_conversations_local_rag_default";
 
 /// Applies all pending database migrations idempotently inside transactions.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -25,6 +26,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migration_5(conn)?;
     apply_migration_6(conn)?;
     apply_migration_7(conn)?;
+    apply_migration_8(conn)?;
     Ok(())
 }
 
@@ -520,6 +522,57 @@ fn apply_migration_6(conn: &mut Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+/// v0.7: several library conversations, each with its own set of documents, and
+/// local embeddings as the default for library search.
+fn apply_migration_8(conn: &mut Connection) -> Result<(), AppError> {
+    if is_migration_applied(conn, 8)? {
+        return Ok(());
+    }
+    let now = Utc::now().to_rfc3339();
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "
+        -- A conversation with the library, scoped to a folder, a tag or dates.
+        CREATE TABLE IF NOT EXISTS library_conversations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            filters_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        ALTER TABLE global_chat_messages ADD COLUMN conversation_id TEXT
+            REFERENCES library_conversations(id) ON DELETE CASCADE;
+        CREATE INDEX IF NOT EXISTS idx_global_chat_conversation
+            ON global_chat_messages(conversation_id, created_at);
+        ",
+    )?;
+    // The existing single chat becomes the first conversation, so nothing is lost.
+    let has_messages: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM global_chat_messages)", [], |r| r.get(0))?;
+    if has_messages {
+        let id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO library_conversations (id, title, filters_json, created_at, updated_at) VALUES (?1, 'Consultas anteriores', '{}', ?2, ?2)",
+            params![id, now],
+        )?;
+        tx.execute("UPDATE global_chat_messages SET conversation_id = ?1 WHERE conversation_id IS NULL", params![id])?;
+    }
+    // Library search used to default to Ollama, which most people do not have running.
+    // Untouched defaults switch to the small built-in local model (downloaded on first
+    // use). A setting the user changed is left alone, and so is a library that was
+    // already indexed with the old model: its vectors have another dimension, and
+    // switching would make every library question fail until a full reindex.
+    tx.execute(
+        "UPDATE embedding_settings
+            SET provider_kind = 'localOnnx', base_url = '', model = 'multilingual-e5-small', updated_at = ?1
+          WHERE id = 1 AND provider_kind = 'ollama' AND base_url = 'http://localhost:11434' AND model = 'nomic-embed-text'
+            AND NOT EXISTS (SELECT 1 FROM chunks)",
+        params![now],
+    )?;
+    record_migration(&tx, 8, MIGRATION_8_NAME)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// v0.5: configurable audio format, acceleration preference and the gaps left when
 /// the live transcription is stopped while the recording continues.
 fn apply_migration_7(conn: &mut Connection) -> Result<(), AppError> {
@@ -548,4 +601,37 @@ fn apply_migration_7(conn: &mut Connection) -> Result<(), AppError> {
     record_migration(&tx, 7, MIGRATION_7_NAME)?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Upgrades a COPY of a real database (set `MIGRATE_DB_COPY` to its path) and checks
+    /// nothing is lost. Run manually: `cargo test --lib upgrade_real_db -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs MIGRATE_DB_COPY"]
+    fn upgrade_real_db_copy() {
+        let Ok(path) = std::env::var("MIGRATE_DB_COPY") else { return };
+        let count = |c: &rusqlite::Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap_or(-1) };
+        let before = rusqlite::Connection::open(&path).expect("open");
+        let sessions = count(&before, "SELECT COUNT(*) FROM sessions");
+        let segments = count(&before, "SELECT COUNT(*) FROM segments");
+        let chat = count(&before, "SELECT COUNT(*) FROM global_chat_messages");
+        let docs = count(&before, "SELECT COUNT(*) FROM session_ai_outputs");
+        drop(before);
+        let db = crate::db::Database::open(std::path::Path::new(&path)).expect("migrate");
+        drop(db);
+        let after = rusqlite::Connection::open(&path).expect("reopen");
+        assert_eq!(count(&after, "SELECT MAX(version) FROM schema_migrations"), super::LATEST_SCHEMA_VERSION);
+        assert_eq!(count(&after, "SELECT COUNT(*) FROM sessions"), sessions);
+        assert_eq!(count(&after, "SELECT COUNT(*) FROM segments"), segments);
+        assert_eq!(count(&after, "SELECT COUNT(*) FROM session_ai_outputs"), docs);
+        assert_eq!(count(&after, "SELECT COUNT(*) FROM global_chat_messages"), chat);
+        assert_eq!(count(&after, "SELECT COUNT(*) FROM global_chat_messages WHERE conversation_id IS NULL"), 0, "old chat must be attached to a conversation");
+        let kind: String = after.query_row("SELECT provider_kind FROM embedding_settings WHERE id = 1", [], |r| r.get(0)).expect("kind");
+        let chunks = count(&after, "SELECT COUNT(*) FROM chunks");
+        assert!(chunks == 0 || kind == "ollama", "an indexed library must keep its embedding engine");
+        let integrity: String = after.query_row("PRAGMA integrity_check", [], |r| r.get(0)).expect("integrity");
+        println!("sesiones {sessions}, segmentos {segments}, documentos {docs}, chat {chat}; embeddings = {kind}; integridad = {integrity}");
+        assert_eq!(integrity, "ok");
+    }
 }

@@ -24,6 +24,9 @@ interface AppStoreState {
   navCollapsed: boolean;
   libraryCollectionsOpen: boolean;
   theme: ThemePreference;
+  /** The setup wizard is open (first run, or reopened from Settings). */
+  setupOpen: boolean;
+  setSetupOpen: (open: boolean) => void;
   loadSystemStatus: () => Promise<void>;
   refreshHardware: () => Promise<void>;
   setActiveSection: (section: AppSection) => void;
@@ -50,6 +53,8 @@ export const useAppStore = create<AppStoreState>()(
       navCollapsed: false,
       libraryCollectionsOpen: true,
       theme: "system",
+      setupOpen: false,
+      setSetupOpen: (setupOpen) => set({ setupOpen }),
 
       loadSystemStatus: async () => {
         set({ loading: true, error: null });

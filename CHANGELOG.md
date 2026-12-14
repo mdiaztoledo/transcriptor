@@ -1,5 +1,39 @@
 # Cambios
 
+## 0.7.0
+
+Configuración guiada, asistente de IA probado de verdad y consultas guardadas.
+
+- **Asistente de configuración**: al abrir la aplicación por primera vez, pregunta cómo quieres la transcripción
+  (rápida, equilibrada o máxima calidad) y dónde quieres la IA (en este equipo, en la nube, Ollama/LM Studio o
+  ninguna). Según tu PC (procesador, memoria y gráfica) propone qué instalar, te dice cuánto se descarga, lo
+  descarga y lo deja configurado. Se puede **volver a abrir en Ajustes → General → Asistente de configuración**.
+- **El modelo de IA se prueba con una consulta real** al guardar un perfil, y con el botón «Probar el modelo»:
+  se manda una pregunta mínima con el modelo, la temperatura y el límite configurados. Si un modelo en la nube solo
+  admite temperatura 1 (como los modelos de razonamiento de OpenAI), se avisa en el momento y un botón la cambia a
+  1.0 y vuelve a probar, en vez de descubrirlo al pedir un resumen.
+- **Valores por defecto para la nube**: al elegir OpenAI, Anthropic, Gemini, Groq u OpenRouter, la temperatura es 1.0,
+  el máximo de tokens 8192 y el contexto 128 000 (los modelos locales siguen con 0.3, 2048 y 32 768).
+- **Búsqueda en la biblioteca lista desde el principio**: ya no depende de Ollama. Usa un modelo pequeño que funciona
+  sin internet (≈118 MB), que se descarga solo la primera vez. Quien no hubiera cambiado el ajuste pasa a él
+  automáticamente.
+- **Varias consultas guardadas sobre la biblioteca**: cada una conserva sus mensajes y su conjunto de documentos
+  (carpeta, etiqueta, fecha). Puedes tener varias abiertas a la vez, renombrarlas, borrarlas, **copiarlas** como
+  Markdown o **guardarlas como archivo**, con las fuentes citadas. La consulta anterior se conserva como
+  «Consultas anteriores».
+- **Etiquetas en lote**: botón «Etiquetas» en la barra de selección. Cada etiqueta muestra si la tienen todas, algunas
+  o ninguna de las sesiones elegidas; se pueden añadir y quitar varias a la vez, y crear nuevas, con un solo
+  «Aplicar».
+- Migración de base de datos v8 (probada sobre una copia de una biblioteca real: no se pierde nada).
+- Revisado antes de publicar:
+  - Un mismo modelo pedido dos veces a la vez (al arrancar, desde el asistente y al preguntar) se descarga una sola
+    vez y queda íntegro. Comprobado con dos descargas simultáneas reales; sin el arreglo, la segunda fallaba.
+  - Una pregunta a la biblioteca nunca espera a esa descarga: se responde con la búsqueda por palabras.
+  - Quien ya tenía la biblioteca indexada con Ollama conserva ese motor (cambiarlo habría roto las búsquedas).
+  - El asistente solo aplica lo que se descargó bien, no sustituye un asistente de IA ya configurado, y si algo
+    falla vuelve a ofrecerse en el siguiente arranque.
+  - Guardar un perfil de IA no espera a la prueba del modelo; la prueba da margen a los modelos que razonan.
+
 ## 0.6.7
 
 Verificación final.

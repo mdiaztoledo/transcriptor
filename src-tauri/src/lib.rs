@@ -25,7 +25,7 @@ use crate::commands::ai::{
     delete_session_ai_output, get_local_llm_status, get_session_ai_state, list_ai_profiles,
     list_prompt_templates, stop_local_llm, translate_session, use_local_llm_model,
     reset_builtin_templates, run_prompt_template, save_ai_profile, save_prompt_template,
-    stream_session_chat, test_ai_profile_connection,
+    stream_session_chat, test_ai_profile_connection, probe_ai_model,
 };
 use crate::commands::audio::{
     get_audio_status, list_audio_sources, record_audio_test, start_audio_capture,
@@ -39,7 +39,7 @@ use crate::commands::library::{
     update_segment, update_session, archive_sessions, delete_sessions_audio,
     compress_sessions_audio, delete_sessions_permanently, empty_trash, export_ai_output, finalize_stuck_session,
     get_maintenance_report, move_sessions_to_folder, restore_sessions, reveal_session_audio,
-    run_library_maintenance, search_documents, tag_sessions, trash_sessions,
+    run_library_maintenance, search_documents, set_tags_on_sessions, tag_sessions, trash_sessions,
 };
 use crate::commands::models::{
     add_hub_model, cancel_model_download, delete_model, download_model, import_local_model,
@@ -47,7 +47,7 @@ use crate::commands::models::{
     pause_model_download, transcribe_wav_offline,
 };
 use crate::commands::rag::{
-    clear_global_rag_chat, get_embedding_settings, get_rag_index_stats, index_single_session,
+    clear_global_rag_chat, create_library_conversation, delete_library_conversation, export_library_conversation, save_library_conversation, list_library_conversations, update_library_conversation, get_embedding_settings, get_rag_index_stats, index_single_session,
     list_global_rag_messages, reindex_all_sessions, save_embedding_settings, search_hybrid_rag,
     stream_global_rag_chat,
 };
@@ -65,6 +65,7 @@ use crate::commands::audio_files::{
     adopt_orphan_audio, convert_session_audio, delete_orphan_audio, export_session_audio,
     get_conversion_advice, get_session_audio_info, remove_sessions_audio_to_trash, scan_audio_folder,
 };
+use crate::commands::setup::{get_setup_completed, plan_setup, set_setup_completed};
 use crate::commands::system::{get_system_status, refresh_hardware_report, AppState};
 use crate::db::Database;
 use crate::error::AppError;
@@ -242,6 +243,15 @@ pub fn run() {
             if let Err(err) = desktop::register_app_shortcuts(app.handle(), &settings) {
                 warn!(error = %err, "No se pudieron registrar todos los atajos globales al iniciar");
             }
+            // Library search works out of the box: fetch its small offline model in the
+            // background the first time (only when the settings use it).
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+                if let Err(err) = crate::commands::rag::ensure_local_embedding_model(Some(&handle), &state).await {
+                    warn!(error = %err, "No se pudo descargar el modelo de búsqueda por significado");
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -341,6 +351,10 @@ pub fn run() {
             save_ai_profile,
             delete_ai_profile,
             test_ai_profile_connection,
+            probe_ai_model,
+            plan_setup,
+            get_setup_completed,
+            set_setup_completed,
             list_prompt_templates,
             save_prompt_template,
             delete_prompt_template,
@@ -359,6 +373,12 @@ pub fn run() {
             search_hybrid_rag,
             list_global_rag_messages,
             clear_global_rag_chat,
+            list_library_conversations,
+            create_library_conversation,
+            update_library_conversation,
+            delete_library_conversation,
+            export_library_conversation,
+            save_library_conversation,
             stream_global_rag_chat,
             get_app_settings,
             save_app_settings,
@@ -378,6 +398,7 @@ pub fn run() {
             delete_sessions_audio,
             move_sessions_to_folder,
             tag_sessions,
+            set_tags_on_sessions,
             finalize_stuck_session,
             get_maintenance_report,
             run_library_maintenance,

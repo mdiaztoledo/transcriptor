@@ -204,11 +204,68 @@ export function installMockBackend() {
       case "get_session_ai_state":
         return { sessionId: a.sessionId, sessionTitle: "", contextInfo: { estimatedTokens: 6400, budgetTokens: 28000, contextWindow: 32768, exceedsWindow: false, truncated: false }, outputs: [{ id: "o1", sessionId: a.sessionId, templateId: "tpl-0", title: "Acta ejecutiva", profileId: null, modelUsed: "llama3.1:8b", content: "## Acta\n\n**Decisiones**\n\n- Laura valida los índices antes del viernes [00:00:44].\n- La exportación a Word queda como punto abierto [00:01:00].\n\n**Próximos pasos**\n\n| Tarea | Responsable | Fecha |\n|---|---|---|\n| Validar índices | Laura | Jueves |", createdAt: iso(30), updatedAt: iso(30) }], chatMessages: [] };
       case "get_embedding_settings":
-        return { providerKind: "ollama", baseUrl: "http://localhost:11434", model: "bge-m3", profileId: null, embeddingDim: 1024, chunkMaxChars: 900, chunkOverlapChars: 150, hasApiKey: false, updatedAt: iso(0) };
+        return { providerKind: "localOnnx", baseUrl: "", model: "multilingual-e5-small", profileId: null, embeddingDim: 384, chunkMaxChars: 900, chunkOverlapChars: 150, hasApiKey: false, updatedAt: iso(0) };
       case "get_rag_index_stats":
         return { totalSessions: 4, indexedSessions: 2, totalChunks: 38, embeddingDim: 1024, embeddingModel: "bge-m3" };
       case "list_global_rag_messages":
-        return [];
+        return a.conversationId === "c1"
+          ? [
+              { id: "m1", role: "user", content: "¿Qué se decidió sobre el presupuesto?", citations: [], profileId: null, modelUsed: null, createdAt: iso(1) },
+              { id: "m2", role: "assistant", content: "Se acordó **revisarlo en enero** [Comité de producto semanal | 00:12:40].", citations: [{ sessionId: "s1", sessionTitle: "Comité de producto semanal", startMs: 760000, endMs: 770000, timestampLabel: "00:12:40", citationTag: "Comité de producto semanal | 00:12:40", excerpt: "…revisarlo en enero…", score: 0.9, matchSource: "hybrid" }], profileId: null, modelUsed: null, createdAt: iso(1) },
+            ]
+          : [];
+      case "list_library_conversations":
+        return [
+          { id: "c1", title: "Presupuesto 2027", filters: { tagId: "t1" }, messageCount: 2, createdAt: iso(1), updatedAt: iso(1) },
+          { id: "c2", title: "Decisiones de producto", filters: {}, messageCount: 4, createdAt: iso(3), updatedAt: iso(3) },
+        ];
+      case "create_library_conversation":
+        return { id: "c3", title: a.title || "Nueva consulta", filters: a.filters ?? {}, messageCount: 0, createdAt: iso(0), updatedAt: iso(0) };
+      case "update_library_conversation":
+      case "delete_library_conversation":
+        return null;
+      case "export_library_conversation":
+        return "# Presupuesto 2027\n\n_Consulta sobre una etiqueta._\n";
+      case "save_library_conversation":
+        return String(a.destPath);
+      case "get_setup_completed":
+        return (window as unknown as { __setupDone?: boolean }).__setupDone ?? false;
+      case "set_setup_completed":
+        (window as unknown as { __setupDone?: boolean }).__setupDone = Boolean(a.completed);
+        return null;
+      case "plan_setup":
+        return {
+          machineSummary: "AMD Ryzen 9 5900X · 12 núcleos · 32 GB de RAM · gráfica NVIDIA (24 GB)",
+          items: [
+            { modelId: "silero-vad-v5", name: "Silero VAD v5 (Detección de voz)", reason: "Imprescindible: detecta cuándo hay voz.", sizeBytes: 2327524, installed: true },
+            { modelId: "whisper-large-v3-turbo-q5", name: "Whisper Large-v3 Turbo Q5", reason: "El mejor equilibrio entre calidad y velocidad para este equipo.", sizeBytes: 574000000, installed: false },
+            { modelId: "whisper-cuda-runtime", name: "Aceleración NVIDIA (CUDA) para Whisper", reason: "Usa tu tarjeta NVIDIA para transcribir mucho más rápido.", sizeBytes: 735571214, installed: false },
+            { modelId: "multilingual-e5-small", name: "Multilingual-E5-Small (Embeddings RAG offline)", reason: "Búsqueda por significado en toda la biblioteca, sin internet.", sizeBytes: 118000000, installed: false },
+          ],
+          downloadBytes: 1427571214,
+          transcriptionModelId: "whisper-large-v3-turbo-q5",
+          assistantModelId: a.assistant === "local" ? "llm-gemma4-12b" : null,
+          notes: a.assistant === "cloud" ? ["Después elegirás el proveedor y pegarás tu clave; se probará con una pregunta real antes de guardarla."] : [],
+        };
+      case "set_tags_on_sessions": {
+        const ids = (a.sessionIds as string[]) ?? [];
+        const add = (a.addTagIds as string[]) ?? [];
+        const remove = (a.removeTagIds as string[]) ?? [];
+        (window as unknown as { __lastTagCall?: unknown }).__lastTagCall = { ids, add, remove };
+        for (const sess of sessions) {
+          if (!ids.includes(sess.id)) continue;
+          sess.tags = sess.tags.filter((t: { id: string }) => !remove.includes(t.id));
+          for (const id of add) {
+            const tag = tags.find((t) => t.id === id);
+            if (tag && !sess.tags.some((t: { id: string }) => t.id === id)) sess.tags.push(tag);
+          }
+        }
+        return { affected: ids.length * (add.length + remove.length), filesRemoved: 0 };
+      }
+      case "probe_ai_model":
+        return Number(a.temperature) === 1
+          ? { ok: true, message: "El modelo responde correctamente (0.8 s).", reply: "listo", suggestedTemperature: null, elapsedMs: 800 }
+          : { ok: false, message: "Este modelo no acepta la temperatura 0.3; con 1.0 sí funciona. Cámbiala a 1.0 para poder usarlo.", reply: "listo", suggestedTemperature: 1, elapsedMs: 1200 };
       case "plugin:event|listen":
         return Math.floor(Math.random() * 1e9);
       case "plugin:event|unlisten":

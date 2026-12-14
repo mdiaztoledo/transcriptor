@@ -197,6 +197,31 @@ impl Database {
         Ok(changed)
     }
 
+    /// Adds and removes several tags on several sessions in one transaction. Tags that
+    /// do not exist are ignored (never created by accident). Returns links changed.
+    pub fn set_tags_on_sessions(&mut self, ids: &[String], add: &[String], remove: &[String]) -> Result<usize, AppError> {
+        let tx = self.conn_mut().transaction()?;
+        let mut changed = 0;
+        for id in ids {
+            for tag in add {
+                changed += tx.execute(
+                    "INSERT OR IGNORE INTO session_tags (session_id, tag_id)
+                     SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM tags WHERE id = ?2)
+                       AND EXISTS (SELECT 1 FROM sessions WHERE id = ?1)",
+                    params![id, tag],
+                )?;
+            }
+            for tag in remove {
+                changed += tx.execute("DELETE FROM session_tags WHERE session_id = ?1 AND tag_id = ?2", params![id, tag])?;
+            }
+            if !add.is_empty() || !remove.is_empty() {
+                tx.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![Utc::now().to_rfc3339(), id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Ids of trashed sessions older than `days`.
     pub fn expired_trash_ids(&self, days: u32) -> Result<Vec<String>, AppError> {
         let cutoff = (Utc::now() - chrono::Duration::days(i64::from(days))).to_rfc3339();
@@ -521,6 +546,28 @@ mod tests {
         assert_eq!(detail.segments[0].text, "texto nuevo");
         assert_eq!(detail.notes.len(), 1);
         assert_eq!(detail.session.stt_model, "whisper-large");
+    }
+
+    #[test]
+    fn several_tags_on_several_sessions_at_once() {
+        let mut db = Database::open_in_memory().expect("db");
+        let mk = |db: &Database, t: &str| db.create_session(&crate::db::sessions::CreateSessionInput {
+            title: t.into(), capture_mode: "micOnly".into(), source_app: None, stt_model: String::new(),
+            stt_engine: String::new(), language: "es".into(), audio_path: None, folder_id: None,
+        }).expect("s").id;
+        let s1 = mk(&db, "a");
+        let s2 = mk(&db, "b");
+        let t1 = db.create_or_get_tag("cliente", None).expect("t1").id;
+        let t2 = db.create_or_get_tag("urgente", None).expect("t2").id;
+        let ids = vec![s1.clone(), s2.clone()];
+        // 2 sessions x 2 tags, plus a tag id that does not exist (ignored, not created).
+        let n = db.set_tags_on_sessions(&ids, &[t1.clone(), t2.clone(), "no-existe".into()], &[]).expect("add");
+        assert_eq!(n, 4);
+        assert_eq!(db.set_tags_on_sessions(&ids, std::slice::from_ref(&t1), &[]).expect("again"), 0, "adding twice is a no-op");
+        let tags_of = |db: &Database, s: &str| db.get_session_summary(s).expect("sum").tags.len();
+        assert_eq!((tags_of(&db, &s1), tags_of(&db, &s2)), (2, 2));
+        db.set_tags_on_sessions(std::slice::from_ref(&s1), &[], std::slice::from_ref(&t2)).expect("remove");
+        assert_eq!((tags_of(&db, &s1), tags_of(&db, &s2)), (1, 2));
     }
 
     #[test]

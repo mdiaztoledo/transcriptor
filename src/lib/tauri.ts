@@ -578,6 +578,9 @@ export const moveSessionsToFolder = (sessionIds: string[], folderId: string | nu
   invoke<BatchResult>("move_sessions_to_folder", { sessionIds, folderId });
 export const tagSessions = (sessionIds: string[], tagId: string) =>
   invoke<BatchResult>("tag_sessions", { sessionIds, tagId });
+/** Adds and/or removes several tags on several sessions in one go. */
+export const setTagsOnSessions = (sessionIds: string[], addTagIds: string[], removeTagIds: string[]) =>
+  invoke<BatchResult>("set_tags_on_sessions", { sessionIds, addTagIds, removeTagIds });
 export const finalizeStuckSession = (sessionId: string) => invoke<void>("finalize_stuck_session", { sessionId });
 export const getMaintenanceReport = () => invoke<MaintenanceReport>("get_maintenance_report");
 export const runLibraryMaintenance = () => invoke<BatchResult>("run_library_maintenance");
@@ -667,6 +670,54 @@ export async function saveAiProfile(params: {
 
 export async function deleteAiProfile(profileId: string): Promise<void> {
   return invoke<void>("delete_ai_profile", { profileId });
+}
+
+export interface ModelProbeResult {
+  ok: boolean;
+  message: string;
+  reply: string | null;
+  /** Set when the model only works at another temperature (usually 1.0). */
+  suggestedTemperature: number | null;
+  elapsedMs: number;
+}
+
+export type TranscriptionPreference = "fast" | "balanced" | "accurate";
+export type AssistantChoice = "local" | "cloud" | "existingServer" | "none";
+
+export interface SetupPlan {
+  machineSummary: string;
+  items: { modelId: string; name: string; reason: string; sizeBytes: number; installed: boolean }[];
+  downloadBytes: number;
+  transcriptionModelId: string;
+  assistantModelId: string | null;
+  notes: string[];
+}
+
+/** What to install on this PC for the given preferences (first-run wizard). */
+export const getSetupPlan = (transcription: TranscriptionPreference, assistant: AssistantChoice) =>
+  invoke<SetupPlan>("plan_setup", { transcription, assistant });
+export const isSetupCompleted = () => invoke<boolean>("get_setup_completed");
+export const markSetupCompleted = (completed: boolean) => invoke<void>("set_setup_completed", { completed });
+
+/** Sends a tiny real request with the profile's model and settings. */
+export async function probeAiModel(params: {
+  profileId?: string | null;
+  providerKind: ProviderKind;
+  baseUrl: string;
+  model: string;
+  apiKey?: string | null;
+  temperature: number;
+  timeoutSecs?: number;
+}): Promise<ModelProbeResult> {
+  return invoke<ModelProbeResult>("probe_ai_model", {
+    profileId: params.profileId ?? null,
+    providerKind: params.providerKind,
+    baseUrl: params.baseUrl,
+    model: params.model,
+    apiKey: params.apiKey ?? null,
+    temperature: params.temperature,
+    timeoutSecs: params.timeoutSecs ?? 60,
+  });
 }
 
 export async function testAiProfileConnection(params: {
@@ -827,18 +878,39 @@ export async function searchHybridRag(
   });
 }
 
-export async function listGlobalRagMessages(): Promise<
-  GlobalChatMessageRecord[]
-> {
-  return invoke<GlobalChatMessageRecord[]>("list_global_rag_messages");
+export async function listGlobalRagMessages(conversationId: string): Promise<GlobalChatMessageRecord[]> {
+  return invoke<GlobalChatMessageRecord[]>("list_global_rag_messages", { conversationId });
 }
 
-export async function clearGlobalRagChat(): Promise<void> {
-  return invoke<void>("clear_global_rag_chat");
+export async function clearGlobalRagChat(conversationId: string): Promise<void> {
+  return invoke<void>("clear_global_rag_chat", { conversationId });
 }
+
+/** A conversation with the library, limited to its own set of documents. */
+export interface LibraryConversationRecord {
+  id: string;
+  title: string;
+  filters: SearchFilters;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const listLibraryConversations = () => invoke<LibraryConversationRecord[]>("list_library_conversations");
+export const createLibraryConversation = (title: string | null, filters: SearchFilters) =>
+  invoke<LibraryConversationRecord>("create_library_conversation", { title, filters });
+export const updateLibraryConversation = (conversationId: string, title: string | null, filters: SearchFilters | null) =>
+  invoke<void>("update_library_conversation", { conversationId, title, filters });
+export const deleteLibraryConversation = (conversationId: string) =>
+  invoke<void>("delete_library_conversation", { conversationId });
+export const exportLibraryConversation = (conversationId: string) =>
+  invoke<string>("export_library_conversation", { conversationId });
+export const saveLibraryConversation = (conversationId: string, destPath: string) =>
+  invoke<string>("save_library_conversation", { conversationId, destPath });
 
 export async function streamGlobalRagChat(params: {
   requestId: string;
+  conversationId: string;
   profileId: string;
   userMessage: string;
   filters?: SearchFilters;
@@ -846,6 +918,7 @@ export async function streamGlobalRagChat(params: {
 }): Promise<GlobalChatMessageRecord> {
   return invoke<GlobalChatMessageRecord>("stream_global_rag_chat", {
     requestId: params.requestId,
+    conversationId: params.conversationId,
     profileId: params.profileId,
     userMessage: params.userMessage,
     filters: params.filters ?? {},

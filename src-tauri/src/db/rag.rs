@@ -78,7 +78,84 @@ pub struct GlobalChatMessageRecord {
     pub created_at: String,
 }
 
+/// A conversation with the library, limited to a set of documents (folder, tag, dates).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryConversationRecord {
+    pub id: String,
+    pub title: String,
+    /// The `SearchFilters` the conversation is limited to, as stored.
+    pub filters: crate::db::search::SearchFilters,
+    pub message_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 impl Database {
+    pub fn list_library_conversations(&self) -> Result<Vec<LibraryConversationRecord>, AppError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT c.id, c.title, c.filters_json, c.created_at, c.updated_at,
+                    (SELECT COUNT(*) FROM global_chat_messages m WHERE m.conversation_id = c.id)
+             FROM library_conversations c ORDER BY c.updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let filters_raw: String = r.get(2)?;
+                let n: i64 = r.get(5)?;
+                Ok(LibraryConversationRecord {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    filters: serde_json::from_str(&filters_raw).unwrap_or_default(),
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    message_count: usize::try_from(n.max(0)).unwrap_or(0),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_library_conversation(
+        &self,
+        title: &str,
+        filters: &crate::db::search::SearchFilters,
+    ) -> Result<LibraryConversationRecord, AppError> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let title = if title.trim().is_empty() { "Nueva consulta".to_string() } else { title.trim().to_string() };
+        let filters_json = serde_json::to_string(filters)
+            .map_err(|err| AppError::Database(format!("Error guardando los filtros ({err}).")))?;
+        self.conn().execute(
+            "INSERT INTO library_conversations (id, title, filters_json, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, title, filters_json, now],
+        )?;
+        Ok(LibraryConversationRecord { id, title, filters: filters.clone(), message_count: 0, created_at: now.clone(), updated_at: now })
+    }
+
+    pub fn update_library_conversation(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        filters: Option<&crate::db::search::SearchFilters>,
+    ) -> Result<(), AppError> {
+        let now = Utc::now().to_rfc3339();
+        if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            self.conn().execute("UPDATE library_conversations SET title = ?1, updated_at = ?2 WHERE id = ?3", params![t, now, id])?;
+        }
+        if let Some(f) = filters {
+            let json = serde_json::to_string(f).map_err(|err| AppError::Database(format!("Error guardando los filtros ({err}).")))?;
+            self.conn().execute("UPDATE library_conversations SET filters_json = ?1, updated_at = ?2 WHERE id = ?3", params![json, now, id])?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_library_conversation(&self, id: &str) -> Result<(), AppError> {
+        // Messages go with it (ON DELETE CASCADE needs foreign keys on; delete explicitly too).
+        self.conn().execute("DELETE FROM global_chat_messages WHERE conversation_id = ?1", params![id])?;
+        self.conn().execute("DELETE FROM library_conversations WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     pub fn get_embedding_settings(&self) -> Result<EmbeddingSettingsRecord, AppError> {
         let has_api_key = secret_store::has_embedding_api_key();
         self.conn()
@@ -251,16 +328,17 @@ impl Database {
 
     // --- Global RAG Chat History ---
 
-    pub fn list_global_chat_messages(&self) -> Result<Vec<GlobalChatMessageRecord>, AppError> {
+    pub fn list_global_chat_messages(&self, conversation_id: &str) -> Result<Vec<GlobalChatMessageRecord>, AppError> {
         let mut stmt = self.conn().prepare(
             "
             SELECT id, role, content, citations_json, profile_id, model_used, created_at
             FROM global_chat_messages
+            WHERE conversation_id = ?1
             ORDER BY created_at ASC, rowid ASC
             ",
         )?;
 
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![conversation_id], |row| {
             let citations_raw: String = row.get(3)?;
             let citations: Vec<RagCitation> =
                 serde_json::from_str(&citations_raw).unwrap_or_default();
@@ -284,6 +362,7 @@ impl Database {
 
     pub fn insert_global_chat_message(
         &self,
+        conversation_id: &str,
         role: &str,
         content: &str,
         citations: &[RagCitation],
@@ -299,11 +378,15 @@ impl Database {
         self.conn().execute(
             "
             INSERT INTO global_chat_messages (
-                id, role, content, citations_json, profile_id, model_used, created_at
+                id, role, content, citations_json, profile_id, model_used, created_at, conversation_id
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ",
-            params![id, role, content, citations_json, profile_id, model_used, now],
+            params![id, role, content, citations_json, profile_id, model_used, now, conversation_id],
+        )?;
+        self.conn().execute(
+            "UPDATE library_conversations SET updated_at = ?1 WHERE id = ?2",
+            params![now, conversation_id],
         )?;
 
         Ok(GlobalChatMessageRecord {
@@ -317,9 +400,40 @@ impl Database {
         })
     }
 
-    pub fn clear_global_chat_messages(&self) -> Result<(), AppError> {
+    pub fn clear_global_chat_messages(&self, conversation_id: &str) -> Result<(), AppError> {
         self.conn()
-            .execute("DELETE FROM global_chat_messages", [])?;
+            .execute("DELETE FROM global_chat_messages WHERE conversation_id = ?1", params![conversation_id])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use crate::db::search::SearchFilters;
+    use crate::db::Database;
+
+    #[test]
+    fn conversations_are_isolated_keep_their_scope_and_delete_cleanly() {
+        let db = Database::open_in_memory().expect("db");
+        let a = db.create_library_conversation("Presupuesto", &SearchFilters { tag_id: Some("t1".into()), ..Default::default() }).expect("a");
+        let b = db.create_library_conversation("", &SearchFilters::default()).expect("b");
+        assert_eq!(b.title, "Nueva consulta");
+        db.insert_global_chat_message(&a.id, "user", "¿Qué se decidió?", &[], None, None).expect("m1");
+        db.insert_global_chat_message(&a.id, "assistant", "Revisarlo en enero.", &[], None, None).expect("m2");
+        db.insert_global_chat_message(&b.id, "user", "Otra cosa", &[], None, None).expect("m3");
+        assert_eq!(db.list_global_chat_messages(&a.id).expect("la").len(), 2);
+        assert_eq!(db.list_global_chat_messages(&b.id).expect("lb").len(), 1);
+        let listed = db.list_library_conversations().expect("list");
+        let la = listed.iter().find(|c| c.id == a.id).expect("found a");
+        assert_eq!(la.message_count, 2);
+        assert_eq!(la.filters.tag_id.as_deref(), Some("t1"), "the scope is remembered");
+        db.update_library_conversation(&a.id, Some("Presupuesto 2027"), None).expect("rename");
+        db.delete_library_conversation(&b.id).expect("delete");
+        assert!(db.list_global_chat_messages(&b.id).expect("gone").is_empty());
+        let listed = db.list_library_conversations().expect("list2");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Presupuesto 2027");
+        let md = crate::commands::rag::render_conversation_markdown(&listed[0], &db.list_global_chat_messages(&a.id).expect("m"));
+        assert!(md.starts_with("# Presupuesto 2027") && md.contains("Revisarlo en enero.") && md.contains("una etiqueta"), "{md}");
     }
 }

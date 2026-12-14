@@ -11,7 +11,23 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAiStore } from "../../stores/useAiStore";
+import { formatTauriError, probeAiModel } from "../../lib/tauri";
+import type { ModelProbeResult } from "../../lib/tauri";
 import type { AiProfileRecord, ProviderKind } from "../../types";
+
+/** Providers that run on someone else's servers. */
+const CLOUD: ProviderKind[] = ["openai", "anthropic", "gemini", "groq", "openRouter"];
+
+/**
+ * Sensible starting values per kind of provider. Cloud models have large limits and
+ * several of them (OpenAI reasoning models, some routed ones) only accept the default
+ * temperature, 1.0; local models are better kept short and focused.
+ */
+function defaultsFor(kind: ProviderKind): { temperature: number; maxTokens: number; contextWindow: number } {
+  return CLOUD.includes(kind)
+    ? { temperature: 1, maxTokens: 8192, contextWindow: 128_000 }
+    : { temperature: 0.3, maxTokens: 2048, contextWindow: 32_768 };
+}
 
 const PROVIDER_OPTIONS: {
   id: ProviderKind;
@@ -101,6 +117,35 @@ export function AiProfilesPanel() {
   const [contextWindow, setContextWindow] = useState(32768);
   const [timeoutSecs, setTimeoutSecs] = useState(120);
   const [isDefault, setIsDefault] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probe, setProbe] = useState<ModelProbeResult | null>(null);
+
+  /** One tiny real question with the exact settings that will be used. */
+  const runProbe = async (overrides?: { temperature?: number; profileId?: string | null }): Promise<ModelProbeResult | null> => {
+    setProbing(true);
+    setProbe(null);
+    try {
+      const r = await probeAiModel({
+        // After a save the form state has not re-rendered yet: use the saved id so the
+        // stored API key is found.
+        profileId: overrides?.profileId ?? editingId,
+        providerKind,
+        baseUrl,
+        model,
+        apiKey: apiKeyInput.trim() || null,
+        temperature: overrides?.temperature ?? temperature,
+        timeoutSecs,
+      });
+      setProbe(r);
+      return r;
+    } catch (err) {
+      const r: ModelProbeResult = { ok: false, message: formatTauriError(err), reply: null, suggestedTemperature: null, elapsedMs: 0 };
+      setProbe(r);
+      return r;
+    } finally {
+      setProbing(false);
+    }
+  };
 
   const loadIntoForm = (profile: AiProfileRecord) => {
     setEditingId(profile.id);
@@ -152,9 +197,19 @@ export function AiProfilesPanel() {
     if (nextMeta && (!model.trim() || model === prevMeta?.defaultModel)) {
       setModel(nextMeta.defaultModel);
     }
+    // Switching between local and cloud resets the limits to what suits that kind,
+    // unless the user had already changed them from the previous kind's defaults.
+    const prev = defaultsFor(providerKind);
+    const next = defaultsFor(nextKind);
+    if (temperature === prev.temperature) setTemperature(next.temperature);
+    if (maxTokens === prev.maxTokens) setMaxTokens(next.maxTokens);
+    if (contextWindow === prev.contextWindow) setContextWindow(next.contextWindow);
+    setProbe(null);
   };
 
   const handleSave = async () => {
+    // Save first: a slow or unreachable model must never block saving the profile.
+    // The check runs right after, and the result is shown next to the saved profile.
     const saved = await saveProfileAction({
       input: {
         id: editingId,
@@ -173,6 +228,7 @@ export function AiProfilesPanel() {
     });
     if (saved) {
       loadIntoForm(saved);
+      await runProbe({ profileId: saved.id });
     }
   };
 
@@ -508,14 +564,49 @@ export function AiProfilesPanel() {
 
           <button
             type="button"
+            onClick={() => void runProbe()}
+            disabled={probing || !baseUrl.trim() || !model.trim()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 px-4 py-2 text-xs font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            title="Envía una pregunta mínima con este modelo, temperatura y límite, para comprobar que funciona"
+          >
+            {probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+            Probar el modelo
+          </button>
+          <button
+            type="button"
             onClick={() => void handleSave()}
-            disabled={!name.trim() || !baseUrl.trim()}
+            disabled={!name.trim() || !baseUrl.trim() || probing}
             className="inline-flex items-center gap-1.5 rounded-md bg-accent-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-700 disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" />
-            Guardar perfil
+            Guardar y probar
           </button>
         </div>
+        {probe && (
+          <div
+            role="status"
+            className={`rounded-md border px-3 py-2 text-xs ${
+              probe.ok
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200"
+                : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+            }`}
+          >
+            <p className="font-medium">{probe.message}</p>
+            {probe.reply && <p className="mt-0.5 opacity-80">Respuesta: «{probe.reply}»</p>}
+            {probe.suggestedTemperature !== null && (
+              <button
+                type="button"
+                className="mt-1.5 rounded border border-current px-2 py-0.5 font-semibold"
+                onClick={() => {
+                  setTemperature(probe.suggestedTemperature ?? 1);
+                  void runProbe({ temperature: probe.suggestedTemperature ?? 1 });
+                }}
+              >
+                Usar temperatura {probe.suggestedTemperature.toFixed(1)} y volver a probar
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

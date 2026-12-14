@@ -625,6 +625,23 @@ pub async fn tag_sessions(
     .map_err(|err| AppError::Database(format!("No se pudo etiquetar ({err}).")))?
 }
 
+/// Adds and/or removes several tags on several sessions at once.
+#[tauri::command]
+pub async fn set_tags_on_sessions(
+    state: State<'_, AppState>,
+    session_ids: Vec<String>,
+    add_tag_ids: Vec<String>,
+    remove_tag_ids: Vec<String>,
+) -> Result<BatchResult, AppError> {
+    let db_arc = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        let affected = lock_db(&db_arc)?.set_tags_on_sessions(&session_ids, &add_tag_ids, &remove_tag_ids)?;
+        Ok(BatchResult { affected, files_removed: 0 })
+    })
+    .await
+    .map_err(|err| AppError::Database(format!("No se pudo etiquetar ({err}).")))?
+}
+
 /// Marks a session that was left "in progress" as finished.
 #[tauri::command]
 pub async fn finalize_stuck_session(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {

@@ -3,6 +3,11 @@ import { makeRequestId } from "../lib/format";
 import {
   cancelAiStream,
   clearGlobalRagChat,
+  createLibraryConversation,
+  deleteLibraryConversation,
+  exportLibraryConversation,
+  listLibraryConversations,
+  updateLibraryConversation,
   formatTauriError,
   getEmbeddingSettings,
   getRagIndexStats,
@@ -12,6 +17,7 @@ import {
   saveEmbeddingSettings,
   streamGlobalRagChat,
 } from "../lib/tauri";
+import type { LibraryConversationRecord } from "../lib/tauri";
 import type {
   AiStreamDeltaEvent,
   AiStreamDoneEvent,
@@ -32,6 +38,10 @@ interface RagStoreState {
   reindexProgress: RagReindexProgressEvent | null;
   reindexing: boolean;
   messages: GlobalChatMessageRecord[];
+  /** Saved conversations with the library, most recent first. */
+  conversations: LibraryConversationRecord[];
+  activeConversationId: string | null;
+  /** Set of documents the active conversation is limited to. */
   filters: SearchFilters;
   activeRequestId: string | null;
   streamingText: string;
@@ -59,6 +69,14 @@ interface RagStoreState {
   stopGlobalStream: () => Promise<void>;
   clearGlobalHistory: () => Promise<void>;
 
+  openConversation: (id: string) => Promise<void>;
+  /** Starts an empty conversation, keeping (or setting) the current set of documents. */
+  newConversation: (filters?: SearchFilters) => Promise<void>;
+  renameConversation: (id: string, title: string) => Promise<void>;
+  removeConversation: (id: string) => Promise<void>;
+  /** The conversation as Markdown, for copying or saving. */
+  exportConversation: (id: string) => Promise<string | null>;
+
   setReindexProgress: (ev: RagReindexProgressEvent) => void;
   handleStreamDelta: (ev: AiStreamDeltaEvent) => void;
   handleStreamDone: (ev: AiStreamDoneEvent) => Promise<void>;
@@ -73,6 +91,8 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
   reindexProgress: null,
   reindexing: false,
   messages: [],
+  conversations: [],
+  activeConversationId: null,
   filters: {},
   activeRequestId: null,
   streamingText: "",
@@ -83,12 +103,16 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
   loadInitial: async () => {
     set({ loading: true, error: null });
     try {
-      const [embeddingSettings, indexStats, messages] = await Promise.all([
+      const [embeddingSettings, indexStats, conversations] = await Promise.all([
         getEmbeddingSettings(),
         getRagIndexStats(),
-        listGlobalRagMessages(),
+        listLibraryConversations(),
       ]);
-      set({ embeddingSettings, indexStats, messages, loading: false });
+      set({ embeddingSettings, indexStats, conversations, loading: false });
+      // Reopen the conversation that was open, or the most recent one.
+      const keep = get().activeConversationId;
+      const target = conversations.find((c) => c.id === keep) ?? conversations[0];
+      if (target) await get().openConversation(target.id);
     } catch (err) {
       set({ loading: false, error: formatTauriError(err) });
     }
@@ -103,10 +127,68 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
     }
   },
 
-  updateFilters: (patch) =>
-    set((state) => ({ filters: { ...state.filters, ...patch } })),
+  updateFilters: (patch) => {
+    set((state) => ({ filters: { ...state.filters, ...patch } }));
+    // The conversation remembers its set of documents.
+    const id = get().activeConversationId;
+    if (id) void updateLibraryConversation(id, null, get().filters).catch(() => {});
+  },
 
-  resetFilters: () => set({ filters: {} }),
+  resetFilters: () => {
+    set({ filters: {} });
+    const id = get().activeConversationId;
+    if (id) void updateLibraryConversation(id, null, {}).catch(() => {});
+  },
+
+  openConversation: async (id) => {
+    if (get().activeRequestId) return; // finish (or stop) the current answer first
+    const conv = get().conversations.find((c) => c.id === id);
+    set({ activeConversationId: id, filters: conv?.filters ?? {}, messages: [], error: null });
+    try {
+      const messages = await listGlobalRagMessages(id);
+      if (get().activeConversationId === id) set({ messages });
+    } catch (err) {
+      set({ error: formatTauriError(err) });
+    }
+  },
+
+  newConversation: async (filters) => {
+    if (get().activeRequestId) return;
+    // Created lazily on the first question, so empty conversations do not pile up.
+    set({ activeConversationId: null, messages: [], filters: filters ?? get().filters, error: null });
+  },
+
+  renameConversation: async (id, title) => {
+    try {
+      await updateLibraryConversation(id, title, null);
+      set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? { ...c, title } : c)) }));
+    } catch (err) {
+      set({ error: formatTauriError(err) });
+    }
+  },
+
+  removeConversation: async (id) => {
+    try {
+      await deleteLibraryConversation(id);
+      const conversations = get().conversations.filter((c) => c.id !== id);
+      set({ conversations });
+      if (get().activeConversationId === id) {
+        if (conversations[0]) await get().openConversation(conversations[0].id);
+        else set({ activeConversationId: null, messages: [] });
+      }
+    } catch (err) {
+      set({ error: formatTauriError(err) });
+    }
+  },
+
+  exportConversation: async (id) => {
+    try {
+      return await exportLibraryConversation(id);
+    } catch (err) {
+      set({ error: formatTauriError(err) });
+      return null;
+    }
+  },
 
   saveSettingsAction: async (params) => {
     set({ error: null });
@@ -168,8 +250,17 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
     set({ activeRequestId: requestId, streamingText: "", error: null });
 
     try {
+      // The first question opens a conversation named after it.
+      let conversationId = get().activeConversationId;
+      if (!conversationId) {
+        const title = question.trim().replace(/\s+/g, " ").slice(0, 60);
+        const created = await createLibraryConversation(title, get().filters);
+        conversationId = created.id;
+        set((s) => ({ activeConversationId: created.id, conversations: [created, ...s.conversations] }));
+      }
       const userMsg = await streamGlobalRagChat({
         requestId,
+        conversationId,
         profileId,
         userMessage: question,
         filters: get().filters,
@@ -195,8 +286,11 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
   clearGlobalHistory: async () => {
     set({ error: null });
     try {
-      await clearGlobalRagChat();
-      set({ messages: [], notice: "Historial del chat global limpiado." });
+      const id = get().activeConversationId;
+      if (!id) return;
+      await clearGlobalRagChat(id);
+      set({ messages: [], notice: "Conversación vaciada." });
+      void listLibraryConversations().then((conversations) => set({ conversations }));
     } catch (err) {
       set({ error: formatTauriError(err) });
     }
@@ -223,8 +317,12 @@ export const useRagStore = create<RagStoreState>((set, get) => ({
     }
     set({ activeRequestId: null, streamingText: "" });
     try {
-      const messages = await listGlobalRagMessages();
-      set({ messages });
+      const id = get().activeConversationId;
+      if (!id) return;
+      const [messages, conversations] = await Promise.all([listGlobalRagMessages(id), listLibraryConversations()]);
+      // The user may have switched to another conversation while this one answered.
+      if (get().activeConversationId === id) set({ messages });
+      set({ conversations });
     } catch {
       // Ignore refresh failure.
     }

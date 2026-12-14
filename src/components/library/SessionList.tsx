@@ -26,6 +26,7 @@ import { useLibraryStore } from "../../stores/useLibraryStore";
 import type { SessionSummaryRecord } from "../../types";
 import { EmptyState, Segmented, Spinner } from "../ui/primitives";
 import { setDraggedSessions } from "./dnd";
+import { BatchTagPicker } from "./BatchTagPicker";
 
 function Highlighted({ snippet }: { snippet: string }) {
   const parts = snippet.split(/(\[\[.*?\]\])/g);
@@ -294,6 +295,7 @@ export function SessionList() {
                       </option>
                     ))}
                   </select>
+                  <BatchTagPicker ids={checkedIds} />
                   {inArchive ? (
                     <button type="button" className="btn btn-sm" onClick={() => void batch("unarchive")} title="Sacar del archivo">
                       <ArchiveRestore className="h-3.5 w-3.5" /> Desarchivar

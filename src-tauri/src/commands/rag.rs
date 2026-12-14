@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::ai::embeddings::{build_embedding_provider, EmbeddingProviderKind};
 use crate::ai::rag::{format_rag_context_blocks, hybrid_retrieve, index_session_with_provider};
@@ -86,11 +86,38 @@ pub fn get_rag_index_stats(state: State<'_, AppState>) -> Result<RagIndexStats, 
     db.get_rag_index_stats()
 }
 
+/// The library search model is small (≈118 MB) and works offline: when the settings
+/// use it and it is missing, it is downloaded here instead of failing with "download
+/// it first". Called before indexing and before a library question.
+pub(crate) async fn ensure_local_embedding_model(app: Option<&AppHandle>, state: &AppState) -> Result<(), AppError> {
+    let uses_local = state
+        .db
+        .lock()
+        .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?
+        .get_embedding_settings()?
+        .provider_kind
+        .eq_ignore_ascii_case("localOnnx");
+    if !uses_local {
+        return Ok(());
+    }
+    let id = crate::models::catalog::EMBEDDING_E5_SMALL_MODEL_ID;
+    if crate::models::catalog::resolve_model_path(id, &state.models_dir, &state.registry_path).is_ok() {
+        return Ok(());
+    }
+    state
+        .downloader
+        .download_model(id, &state.models_dir, &state.registry_path, app.cloned())
+        .await
+        .map(|_| ())
+}
+
 #[tauri::command]
 pub async fn index_single_session(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<RagIndexStats, AppError> {
+    ensure_local_embedding_model(Some(&app), &state).await?;
     let settings = {
         let db = state
             .db
@@ -131,6 +158,7 @@ pub async fn reindex_all_sessions(
     state: State<'_, AppState>,
     force_reset: Option<bool>,
 ) -> Result<RagIndexStats, AppError> {
+    ensure_local_embedding_model(Some(&app), &state).await?;
     let (settings, sessions) = {
         let db = state
             .db
@@ -289,24 +317,124 @@ pub async fn search_hybrid_rag(
     .map_err(|err| AppError::Ai(format!("Error en búsqueda híbrida ({err}).")))?
 }
 
-#[tauri::command]
-pub fn list_global_rag_messages(
-    state: State<'_, AppState>,
-) -> Result<Vec<GlobalChatMessageRecord>, AppError> {
-    let db = state
+fn lock(state: &AppState) -> Result<std::sync::MutexGuard<'_, crate::db::Database>, AppError> {
+    state
         .db
         .lock()
-        .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
-    db.list_global_chat_messages()
+        .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))
 }
 
 #[tauri::command]
-pub fn clear_global_rag_chat(state: State<'_, AppState>) -> Result<(), AppError> {
-    let db = state
-        .db
-        .lock()
-        .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
-    db.clear_global_chat_messages()
+pub fn list_global_rag_messages(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<Vec<GlobalChatMessageRecord>, AppError> {
+    lock(&state)?.list_global_chat_messages(&conversation_id)
+}
+
+#[tauri::command]
+pub fn clear_global_rag_chat(state: State<'_, AppState>, conversation_id: String) -> Result<(), AppError> {
+    lock(&state)?.clear_global_chat_messages(&conversation_id)
+}
+
+// --- Library conversations (several, each limited to its own set of documents) ---
+
+#[tauri::command]
+pub fn list_library_conversations(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::db::rag::LibraryConversationRecord>, AppError> {
+    lock(&state)?.list_library_conversations()
+}
+
+#[tauri::command]
+pub fn create_library_conversation(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    filters: Option<SearchFilters>,
+) -> Result<crate::db::rag::LibraryConversationRecord, AppError> {
+    lock(&state)?.create_library_conversation(title.as_deref().unwrap_or(""), &filters.unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn update_library_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    title: Option<String>,
+    filters: Option<SearchFilters>,
+) -> Result<(), AppError> {
+    lock(&state)?.update_library_conversation(&conversation_id, title.as_deref(), filters.as_ref())
+}
+
+#[tauri::command]
+pub fn delete_library_conversation(state: State<'_, AppState>, conversation_id: String) -> Result<(), AppError> {
+    lock(&state)?.delete_library_conversation(&conversation_id)
+}
+
+/// The whole conversation as Markdown, with its sources, ready to copy or save.
+#[tauri::command]
+pub fn export_library_conversation(state: State<'_, AppState>, conversation_id: String) -> Result<String, AppError> {
+    let db = lock(&state)?;
+    let conv = db
+        .list_library_conversations()?
+        .into_iter()
+        .find(|c| c.id == conversation_id)
+        .ok_or_else(|| AppError::Database("No se encontró la consulta.".to_string()))?;
+    let messages = db.list_global_chat_messages(&conversation_id)?;
+    Ok(render_conversation_markdown(&conv, &messages))
+}
+
+/// Saves the conversation as a Markdown file at a path the user chose in the Save dialog.
+#[tauri::command]
+pub fn save_library_conversation(state: State<'_, AppState>, conversation_id: String, dest_path: String) -> Result<String, AppError> {
+    let md = export_library_conversation(state, conversation_id)?;
+    let path = std::path::PathBuf::from(dest_path.trim());
+    if path.as_os_str().is_empty() {
+        return Err(AppError::Io("Elige dónde guardar el archivo.".to_string()));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, md)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+pub(crate) fn render_conversation_markdown(
+    conv: &crate::db::rag::LibraryConversationRecord,
+    messages: &[GlobalChatMessageRecord],
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("# {}\n\n", conv.title);
+    let f = &conv.filters;
+    let mut scope = Vec::new();
+    if f.folder_id.is_some() {
+        scope.push("una carpeta".to_string());
+    }
+    if f.tag_id.is_some() {
+        scope.push("una etiqueta".to_string());
+    }
+    if let Some(d) = &f.from_date {
+        scope.push(format!("desde {d}"));
+    }
+    if let Some(d) = &f.to_date {
+        scope.push(format!("hasta {d}"));
+    }
+    let _ = writeln!(
+        out,
+        "_Consulta sobre {}._\n",
+        if scope.is_empty() { "toda la biblioteca".to_string() } else { scope.join(", ") }
+    );
+    for m in messages {
+        let who = if m.role == "user" { "Pregunta" } else { "Respuesta" };
+        let _ = writeln!(out, "## {who}\n\n{}\n", m.content.trim());
+        if !m.citations.is_empty() {
+            let _ = writeln!(out, "**Fuentes**\n");
+            for c in &m.citations {
+                let _ = writeln!(out, "- {} · {}", c.session_title, c.timestamp_label);
+            }
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -315,6 +443,7 @@ pub async fn stream_global_rag_chat(
     app: AppHandle,
     state: State<'_, AppState>,
     request_id: String,
+    conversation_id: String,
     profile_id: String,
     user_message: String,
     filters: Option<SearchFilters>,
@@ -325,6 +454,17 @@ pub async fn stream_global_rag_chat(
         return Err(AppError::Ai(
             "Escribe una pregunta antes de consultar a la base de conocimiento.".to_string(),
         ));
+    }
+    // Never make a question wait for a download: if the search model is missing it is
+    // fetched in the background and this answer uses keyword search.
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = handle.state::<AppState>();
+            if let Err(err) = ensure_local_embedding_model(Some(&handle), &state).await {
+                tracing::warn!(error = %err, "No se pudo preparar la búsqueda por significado");
+            }
+        });
     }
 
     let (profile, history, emb_settings, stats, persisted_user_msg) = {
@@ -340,10 +480,15 @@ pub async fn stream_global_rag_chat(
             ));
         }
 
-        let history = db.list_global_chat_messages()?;
+        let history = db.list_global_chat_messages(&conversation_id)?;
         let emb_settings = db.get_embedding_settings()?;
         let stats = db.get_rag_index_stats()?;
+        // The conversation remembers the documents it was limited to.
+        if let Some(f) = filters.as_ref() {
+            db.update_library_conversation(&conversation_id, None, Some(f))?;
+        }
         let user_msg = db.insert_global_chat_message(
+            &conversation_id,
             "user",
             &clean_msg,
             &[],
@@ -429,6 +574,7 @@ pub async fn stream_global_rag_chat(
     let streams_ref = Arc::clone(&state.ai_streams);
     let db_arc = Arc::clone(&state.db);
     let req_id_task = request_id.clone();
+    let conv_id_task = conversation_id.clone();
     let prof_id = profile.id.clone();
     let model_name = profile.model.clone();
 
@@ -468,6 +614,7 @@ pub async fn stream_global_rag_chat(
                 if !final_text.trim().is_empty() {
                     if let Ok(db) = db_arc.lock() {
                         let _ = db.insert_global_chat_message(
+                            &conv_id_task,
                             "assistant",
                             &final_text,
                             &citations,
