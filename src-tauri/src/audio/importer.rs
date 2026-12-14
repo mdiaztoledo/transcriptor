@@ -81,6 +81,26 @@ pub fn write_mono_16k_wav(path: &Path, samples_16k: &[f32]) -> Result<(), AppErr
     Ok(())
 }
 
+/// Length of a media file read from its headers only (no decoding), when the container
+/// states it. Returns `None` for streams without a declared length.
+pub fn probe_duration_ms(path: &Path) -> Option<u64> {
+    let file = File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .ok()?;
+    format.tracks().iter().find_map(|t| {
+        let Some(CodecParameters::Audio(params)) = &t.codec_params else { return None };
+        let rate = u64::from(params.sample_rate?);
+        let frames = t.num_frames?;
+        (rate > 0 && frames > 0).then(|| frames * 1_000 / rate)
+    })
+}
+
 /// Decodes any supported audio/video file (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`, `.mp4`, `.mkv`, etc.)
 /// into 16 kHz mono `f32` samples using `symphonia` and `rubato`.
 pub fn decode_media_to_16k_mono(path: &Path) -> Result<(Vec<f32>, u64), AppError> {
@@ -294,6 +314,17 @@ pub fn transcribe_samples_range(
     Ok(out)
 }
 
+/// How the original audio of an import is kept.
+#[derive(Debug, Clone)]
+pub enum KeepAudio {
+    /// Do not keep the audio.
+    No,
+    /// Copy the file as it is (any format), byte for byte, into this folder.
+    Original(std::path::PathBuf),
+    /// Convert it to the format and bitrate chosen in Settings.
+    Optimised(crate::audio::codec::AudioOutput),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_media_file(
     media_path: &Path,
@@ -304,10 +335,19 @@ pub fn transcribe_media_file(
     diarizer: Option<&SherpaDiarizer>,
     options: &TranscribeOptions,
     vad_config: &VadConfig,
-    save_audio: Option<&crate::audio::codec::AudioOutput>,
+    keep: &KeepAudio,
+    mut progress: Option<&mut crate::jobs::JobTracker>,
 ) -> Result<ImportedTranscriptionResult, AppError> {
     let started = Instant::now();
+    if let Some(p) = progress.as_deref() {
+        p.cancel.check()?;
+        p.reading_audio();
+    }
     let (samples_16k, duration_ms) = crate::audio::codec::decode_audio_file(media_path)?;
+    if let Some(p) = progress.as_deref_mut() {
+        p.cancel.check()?;
+        p.audio_known(duration_ms);
+    }
 
     if samples_16k.is_empty() {
         return Ok(ImportedTranscriptionResult {
@@ -326,44 +366,44 @@ pub fn transcribe_media_file(
         });
     }
 
-    let saved_audio_path = match save_audio {
-        Some(out) => {
-            let mut sink =
-                crate::audio::codec::AudioSink::create(&out.live_path(), out.live_format(), out.bitrate_kbps)?;
-            for block in samples_16k.chunks(TARGET_SAMPLE_RATE as usize) {
-                sink.write(block)?;
-            }
-            sink.finish()?;
-            out.finalize()?;
-            Some(out.path.to_string_lossy().into_owned())
-        }
-        None => None,
-    };
-
+    if let Some(p) = progress.as_deref() {
+        p.analysing();
+    }
     let diarized_spans: Vec<DiarizedSpan> = if let Some(d) = diarizer {
         d.diarize(&samples_16k)
     } else {
         Vec::new()
     };
     let diarization_used = diarizer.is_some() && !diarized_spans.is_empty();
+    if let Some(p) = progress.as_deref() {
+        p.cancel.check()?;
+    }
 
     let speech_chunks: Vec<SpeechSegment> = if let Some(vad_path) = vad_model_path {
         let mut vad = SileroVad::load(vad_path)?;
         vad.segment_audio(&samples_16k, vad_config)?
     } else {
-        vec![SpeechSegment {
-            start_ms: 0,
-            end_ms: duration_ms,
-            samples: samples_16k,
-        }]
+        vec![SpeechSegment { start_ms: 0, end_ms: duration_ms, samples: samples_16k.clone() }]
     };
+    // Silence is skipped, so only speech counts for the forecast and the progress bar.
+    let speech_total_ms: u64 = speech_chunks.iter().map(|c| c.end_ms.saturating_sub(c.start_ms)).sum();
 
     let vad_segments_count = speech_chunks.len();
     let mut engine = create_engine_for_model(model_engine, model_path, options.use_gpu)?;
     let engine_id = engine.engine_id().to_string();
+    if let Some(p) = progress.as_deref_mut() {
+        p.cancel.check()?;
+        p.transcription_starts();
+        p.transcribing(0, speech_total_ms);
+    }
 
     let mut segments = Vec::new();
+    let mut done_ms = 0_u64;
     for chunk in speech_chunks {
+        if let Some(p) = progress.as_deref() {
+            p.cancel.check()?;
+        }
+        let chunk_ms = chunk.end_ms.saturating_sub(chunk.start_ms);
         let raw_segs = engine.transcribe_segment(&chunk.samples, chunk.start_ms, options)?;
         for seg in raw_segs {
             // Without diarization there is nobody to tell apart: no label at all.
@@ -379,7 +419,41 @@ pub fn transcribe_media_file(
                 text: seg.text,
             });
         }
+        done_ms = done_ms.saturating_add(chunk_ms);
+        if let Some(p) = progress.as_deref() {
+            p.transcribing(done_ms, speech_total_ms);
+        }
     }
+
+    // Written only now that the transcription worked: a cancelled or failed job must not
+    // leave an orphan audio file behind.
+    if let Some(p) = progress.as_deref() {
+        p.cancel.check()?;
+        p.saving();
+    }
+    let saved_audio_path = match keep {
+        KeepAudio::No => None,
+        KeepAudio::Original(dir) => {
+            std::fs::create_dir_all(dir)?;
+            let ext = media_path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_else(|| "audio".to_string());
+            let dest = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
+            std::fs::copy(media_path, &dest)?;
+            Some(dest.to_string_lossy().into_owned())
+        }
+        KeepAudio::Optimised(out) => {
+            let mut sink =
+                crate::audio::codec::AudioSink::create(&out.live_path(), out.live_format(), out.bitrate_kbps)?;
+            for block in samples_16k.chunks(TARGET_SAMPLE_RATE as usize) {
+                sink.write(block)?;
+            }
+            sink.finish()?;
+            out.finalize()?;
+            Some(out.path.to_string_lossy().into_owned())
+        }
+    };
 
     segments.sort_by_key(|s| s.start_ms);
     let full_text = segments
@@ -407,6 +481,95 @@ pub fn transcribe_media_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duration_is_read_from_the_header_without_decoding() {
+        let dir = std::env::temp_dir().join(format!("tr-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+        for i in 0..32_000 {
+            w.write_sample(((i % 100) as i16) * 50).unwrap();
+        }
+        w.finalize().unwrap();
+        let ms = probe_duration_ms(&wav).expect("a WAV states its length");
+        assert!((1_990..=2_010).contains(&ms), "got {ms}");
+        assert_eq!(probe_duration_ms(&dir.join("missing.wav")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn real_models() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("com.transcriptor.app").join("models");
+        let (vad, tiny) = (base.join("silero_vad.onnx"), base.join("ggml-tiny.bin"));
+        (vad.is_file() && tiny.is_file()).then_some((vad, tiny))
+    }
+
+    fn run_import(keep: &KeepAudio, tracker: &mut crate::jobs::JobTracker) -> Result<ImportedTranscriptionResult, AppError> {
+        let (vad, tiny) = real_models().expect("whisper-tiny and silero downloaded by the app");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        transcribe_media_file(
+            &fixture,
+            "whisper-tiny",
+            ModelEngine::WhisperCpp,
+            &tiny,
+            Some(&vad),
+            None,
+            &TranscribeOptions { language: "es".into(), use_gpu: false, ..TranscribeOptions::default() },
+            &VadConfig::default(),
+            keep,
+            Some(tracker),
+        )
+    }
+
+    #[test]
+    #[ignore = "needs whisper-tiny and silero VAD downloaded by the app"]
+    fn import_reports_ordered_phases_and_keeps_the_chosen_audio() {
+        use crate::jobs::{CancelFlag, JobKind, JobTracker};
+        let dir = std::env::temp_dir().join(format!("transcriptor_imp_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for (name, keep) in [
+            ("none", KeepAudio::No),
+            ("original", KeepAudio::Original(dir.clone())),
+            ("optimised", KeepAudio::Optimised(crate::audio::codec::AudioOutput::new(&dir, "opt", crate::audio::codec::AudioFormat::Opus, 24))),
+        ] {
+            let mut t = JobTracker::new(None, "j".into(), JobKind::Import, "spanish_test.wav".into(), Some(3.0), CancelFlag::default());
+            let r = run_import(&keep, &mut t).expect("import");
+            assert!(r.full_text.to_lowercase().contains("prueba"), "{name}: {}", r.full_text);
+            let last = t.snapshot().expect("snapshot");
+            assert!(last.fraction >= 0.97, "{name}: progress reached {}", last.fraction);
+            match (name, &r.audio_path) {
+                ("none", p) => assert!(p.is_none(), "no audio must be kept"),
+                ("original", Some(p)) => {
+                    assert!(p.ends_with(".wav"), "the original keeps its own format: {p}");
+                    assert_eq!(std::fs::metadata(p).expect("meta").len(), std::fs::metadata(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spanish_test.wav")).expect("m").len(), "byte for byte");
+                }
+                ("optimised", Some(p)) => {
+                    assert!(p.ends_with("opt.opus"), "{p}");
+                    let big = std::fs::metadata(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spanish_test.wav")).expect("m").len();
+                    assert!(std::fs::metadata(p).expect("meta").len() * 5 < big, "optimised must be much smaller");
+                }
+                (n, p) => panic!("{n}: unexpected {p:?}"),
+            }
+            println!("{name}: ok ({} fragmentos, progreso final {:.2})", r.segments.len(), last.fraction);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "needs whisper-tiny and silero VAD downloaded by the app"]
+    fn a_cancelled_import_leaves_no_audio_behind() {
+        use crate::jobs::{CancelFlag, JobKind, JobTracker};
+        let dir = std::env::temp_dir().join(format!("transcriptor_cancel_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cancel = CancelFlag::default();
+        cancel.cancel(); // cancelled before it starts: the first checkpoint must stop it
+        let mut t = JobTracker::new(None, "j".into(), JobKind::Import, "x".into(), None, cancel);
+        let keep = KeepAudio::Optimised(crate::audio::codec::AudioOutput::new(&dir, "never", crate::audio::codec::AudioFormat::Opus, 24));
+        assert!(run_import(&keep, &mut t).is_err(), "a cancelled job must fail");
+        assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 0, "no file may be left in the audio folder");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn decodes_spanish_fixture_via_symphonia_to_16khz_mono() {

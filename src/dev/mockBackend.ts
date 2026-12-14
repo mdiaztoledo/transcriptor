@@ -140,6 +140,17 @@ export function installMockBackend() {
       case "adopt_orphan_audio":
       case "remove_sessions_audio_to_trash":
         return { done: (a.paths as unknown[] | undefined)?.length ?? (a.sessionIds as unknown[] | undefined)?.length ?? 0, failed: 0, bytes: 58_100_000 };
+      case "forecast_imports":
+        return ((a.filePaths as string[]) ?? []).map((p, i) => ({
+          filePath: p, fileName: p.split(/[\\/]/).pop(), sizeBytes: 48_000_000 + i * 1_000_000,
+          audioMs: 3_600_000 + i * 600_000, estimateMs: 420_000 + i * 70_000, estimateIsLearned: i === 0, optimisedBytes: 14_400_000,
+        }));
+      case "forecast_retranscribe":
+        return { audioMs: 1_800_000, estimateMs: 190_000, estimateIsLearned: true };
+      case "cancel_job":
+        return true;
+      case "import_and_transcribe_media":
+        return { sessionId: sessions[0]?.id ?? null, segments: [], durationMs: 1000, text: "" };
       case "import_audio_only":
         return sessions[0];
       case "set_live_transcription_paused":

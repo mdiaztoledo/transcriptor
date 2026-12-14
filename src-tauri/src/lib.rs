@@ -7,6 +7,7 @@ pub mod db;
 pub mod desktop;
 pub mod error;
 pub mod export;
+pub mod jobs;
 pub mod models;
 mod jobobject;
 pub mod paths;
@@ -59,7 +60,7 @@ use crate::commands::settings::{
 use crate::commands::stt::{
     add_live_quick_bookmark, get_live_segments, get_live_status, import_and_transcribe_media,
     retranscribe_session,
-    set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
+    set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, forecast_imports, forecast_retranscribe, cancel_job, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
 };
 use crate::commands::audio_files::{
     adopt_orphan_audio, convert_session_audio, delete_orphan_audio, export_session_audio,
@@ -142,6 +143,7 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
         whisper: Arc::new(Mutex::new(WhisperEngine::new())),
         live_pipeline: Arc::new(LivePipelineManager::new()),
         ai_streams: Arc::new(AiStreamRegistry::new()),
+        jobs: Arc::new(jobs::JobRegistry::default()),
         local_llm: Arc::new(LocalLlmServer::new()),
         default_data_dir,
         app_data_dir,
@@ -308,6 +310,9 @@ pub fn run() {
             set_live_transcription_paused,
             resume_live_transcription,
             import_audio_only,
+            forecast_imports,
+            forecast_retranscribe,
+            cancel_job,
             compress_sessions_audio,
             get_session_audio_info,
             get_conversion_advice,

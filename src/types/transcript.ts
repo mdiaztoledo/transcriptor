@@ -18,6 +18,7 @@ export interface LiveSessionConfig {
   partialIntervalMs: number | null;
   sessionTitle?: string | null;
   folderId?: string | null;
+  tagIds?: string[];
   saveAudio?: boolean;
   recordOnly?: boolean;
 }

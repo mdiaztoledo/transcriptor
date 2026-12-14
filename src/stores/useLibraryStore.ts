@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { newJobId, useJobsStore } from "./useJobsStore";
 import {
   archiveSessions,
   deleteSessionsAudio,
@@ -9,6 +10,7 @@ import {
   restoreSessions,
   revealSessionAudio,
   retranscribeSession,
+  cancelJob,
   transcribePendingGaps,
   tagSessions,
   setTagsOnSessions,
@@ -100,6 +102,9 @@ interface LibraryStoreState {
   showMore: () => Promise<void>;
   exportOptions: ExportOptions;
   retranscribing: boolean;
+  /** Id of the retranscription running now, to follow its progress or cancel it. */
+  retranscribingJobId: string | null;
+  cancelRetranscribe: () => Promise<void>;
   /** Session being retranscribed, so the busy state does not leak to other sessions. */
   retranscribingSessionId: string | null;
 
@@ -287,6 +292,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
     exportOptions: loadExportOptions(),
     retranscribing: false,
+    retranscribingJobId: null,
     retranscribingSessionId: null,
 
     toggleChecked: (id, range = false) => {
@@ -415,17 +421,32 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     retranscribe: async (params) => {
-      set({ retranscribing: true, retranscribingSessionId: params.sessionId, error: null });
+      const jobId = newJobId();
+      set({ retranscribing: true, retranscribingSessionId: params.sessionId, retranscribingJobId: jobId, error: null });
       try {
-        const detail = await retranscribeSession(params);
+        const detail = await retranscribeSession({ ...params, jobId });
         if (get().selectedSessionId === params.sessionId) set({ activeDetail: detail });
         await get().refreshList();
-        set({ retranscribing: false, retranscribingSessionId: null, notice: `Transcripción nueva: ${detail.segments.length} fragmentos.` });
+        set({ retranscribing: false, retranscribingSessionId: null, retranscribingJobId: null, notice: `Transcripción nueva: ${detail.segments.length} fragmentos.` });
         return true;
       } catch (err) {
-        set({ retranscribing: false, retranscribingSessionId: null, error: formatTauriError(err) });
+        const cancelled = useJobsStore.getState().jobs[jobId]?.phase === "cancelled";
+        set({
+          retranscribing: false,
+          retranscribingSessionId: null,
+          retranscribingJobId: null,
+          error: cancelled ? null : formatTauriError(err),
+          notice: cancelled ? "Cancelado: la transcripción anterior se ha conservado." : get().notice,
+        });
         return false;
+      } finally {
+        useJobsStore.getState().forget(jobId);
       }
+    },
+
+    cancelRetranscribe: async () => {
+      const id = get().retranscribingJobId;
+      if (id) await cancelJob(id).catch(() => false);
     },
 
     transcribeGaps: async (params) => {

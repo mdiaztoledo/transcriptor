@@ -1,5 +1,23 @@
 # Cambios
 
+## 0.8.0
+
+Importar y transcribir con control, y previsión de tiempo real.
+
+- **Barra de progreso y previsión** al importar audios y al volver a transcribir una sesión (también un audio ya
+  importado). Se ve la fase (leyendo, buscando voz, transcribiendo, guardando), el porcentaje, el tiempo que
+  queda y la velocidad. El tiempo se calcula con la **velocidad real medida en tu PC con ese modelo** (se
+  guarda y se afina en cada uso); la primera vez es una estimación y se avisa de ello. Antes de empezar se ve
+  cuánto durará cada archivo y cuánto tardará.
+- **Se puede cancelar** una importación o una retranscripción en cualquier momento. Si se cancela, no queda
+  audio huérfano y la transcripción anterior se conserva.
+- **Diálogo de importación**: al importar uno o varios archivos eliges el **nombre de cada sesión**, la
+  **carpeta**, las **etiquetas** y qué hacer con el audio: **optimizarlo** (formato de Ajustes), **conservar el
+  original** tal cual, o **no guardarlo** (solo texto). También al importar solo el audio.
+- **Grabar**: por defecto la sesión no tiene carpeta ni etiquetas (la carpeta ya no se recuerda de una grabación a
+  otra); puedes elegir carpeta y etiquetas antes de empezar.
+- La duración de los archivos se lee de sus cabeceras, sin decodificarlos, para que la previsión sea inmediata.
+
 ## 0.7.0
 
 Configuración guiada, asistente de IA probado de verdad y consultas guardadas.

@@ -275,8 +275,18 @@ export const adoptOrphanAudio = (paths: string[], folderId?: string | null) =>
   invoke<FileBatchResult>("adopt_orphan_audio", { paths, folderId: folderId ?? null });
 export const removeSessionsAudioToTrash = (sessionIds: string[]) =>
   invoke<FileBatchResult>("remove_sessions_audio_to_trash", { sessionIds });
-export const importAudioOnly = (filePath: string, folderId?: string | null, language?: string | null) =>
-  invoke<SessionSummaryRecord>("import_audio_only", { filePath, folderId: folderId ?? null, language: language ?? null });
+export const importAudioOnly = (
+  filePath: string,
+  opts: { folderId?: string | null; language?: string | null; title?: string | null; tagIds?: string[]; keepOriginal?: boolean } = {}
+) =>
+  invoke<SessionSummaryRecord>("import_audio_only", {
+    filePath,
+    folderId: opts.folderId ?? null,
+    language: opts.language ?? null,
+    title: opts.title ?? null,
+    tagIds: opts.tagIds ?? [],
+    keepOriginal: opts.keepOriginal ?? false,
+  });
 
 export interface GapTranscriptionResult {
   gapsDone: number;
@@ -326,26 +336,68 @@ export async function getLiveSegments(): Promise<LiveFinalEvent[]> {
   return invoke<LiveFinalEvent[]>("get_live_segments");
 }
 
-export async function importAndTranscribeMedia(params: {
+export type JobPhase = "preparing" | "readingAudio" | "analysing" | "transcribing" | "saving" | "done" | "failed" | "cancelled";
+
+/** Progress of an import or a retranscription (`job:progress`). */
+export interface JobProgress {
+  jobId: string;
+  kind: "import" | "retranscribe";
+  label: string;
+  phase: JobPhase;
+  /** 0 to 1 over the whole job. */
+  fraction: number;
+  audioMs: number;
+  elapsedMs: number;
+  remainingMs: number | null;
+  /** Seconds of audio per second of work. */
+  speedX: number | null;
+  message: string;
+  sessionId: string | null;
+}
+
+export interface ImportOptions {
   filePath: string;
+  title?: string | null;
+  folderId?: string | null;
+  tagIds?: string[];
+  /** "optimised" (default) | "original" | "none" */
+  keepAudio?: "optimised" | "original" | "none";
   modelId: string;
   language?: string;
   initialPrompt?: string | null;
   useVad?: boolean;
   enableDiarization?: boolean;
-  saveToLibrary?: boolean;
-  folderId?: string | null;
-}): Promise<ImportedTranscriptionResult> {
-  return invoke<ImportedTranscriptionResult>("import_and_transcribe_media", {
-    filePath: params.filePath,
-    modelId: params.modelId,
-    language: params.language,
-    initialPrompt: params.initialPrompt,
-    useVad: params.useVad,
-    enableDiarization: params.enableDiarization,
-    saveToLibrary: params.saveToLibrary,
-    folderId: params.folderId,
-  });
+}
+
+export interface ImportForecast {
+  filePath: string;
+  fileName: string;
+  sizeBytes: number;
+  audioMs: number | null;
+  estimateMs: number | null;
+  /** True when the estimate comes from a real earlier run on this PC. */
+  estimateIsLearned: boolean;
+  optimisedBytes: number | null;
+}
+
+export interface RetranscribeForecast {
+  audioMs: number | null;
+  estimateMs: number | null;
+  estimateIsLearned: boolean;
+}
+
+export const forecastImports = (filePaths: string[], modelId: string) =>
+  invoke<ImportForecast[]>("forecast_imports", { filePaths, modelId });
+export const forecastRetranscribe = (sessionId: string, modelId: string) =>
+  invoke<RetranscribeForecast>("forecast_retranscribe", { sessionId, modelId });
+export const cancelJob = (jobId: string) => invoke<boolean>("cancel_job", { jobId });
+
+export async function importAndTranscribeMedia(jobId: string, options: ImportOptions): Promise<ImportedTranscriptionResult> {
+  return invoke<ImportedTranscriptionResult>("import_and_transcribe_media", { jobId, options });
+}
+
+export function onJobProgress(callback: (event: JobProgress) => void): Promise<UnlistenFn> {
+  return listen<JobProgress>("job:progress", (ev) => callback(ev.payload));
 }
 
 export function onTranscriptPartial(
@@ -588,6 +640,7 @@ export const revealSessionAudio = (sessionId: string | null) =>
   invoke<void>("reveal_session_audio", { sessionId });
 
 export async function retranscribeSession(params: {
+  jobId: string;
   sessionId: string;
   modelId: string;
   language?: string | null;
@@ -595,6 +648,7 @@ export async function retranscribeSession(params: {
   enableDiarization?: boolean;
 }): Promise<SessionDetail> {
   return invoke<SessionDetail>("retranscribe_session", {
+    jobId: params.jobId,
     sessionId: params.sessionId,
     modelId: params.modelId,
     language: params.language ?? null,

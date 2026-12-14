@@ -1,8 +1,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { uiStorage } from "../lib/persist";
+import { newJobId, useJobsStore } from "./useJobsStore";
 import {
   addLiveQuickBookmark,
+  cancelJob,
   formatTauriError,
   getLiveSegments,
   getLiveStatus,
@@ -38,6 +40,8 @@ interface LiveTranscriptStoreState {
   initialPrompt: string;
   sessionTitle: string;
   folderId: string | null;
+  /** Tags for the next recording; never kept between recordings. */
+  tagIds: string[];
   saveAudio: boolean;
   recordOnly: boolean;
   enableDiarization: boolean;
@@ -47,7 +51,7 @@ interface LiveTranscriptStoreState {
   switchingModel: boolean;
   importingMedia: boolean;
   /** Batch import progress: files done / total, current file name. */
-  importQueue: { done: number; total: number; current: string; failed: string[] } | null;
+  importQueue: { done: number; total: number; current: string; jobId: string | null; failed: string[] } | null;
   importedResult: ImportedTranscriptionResult | null;
   error: string | null;
 
@@ -58,6 +62,7 @@ interface LiveTranscriptStoreState {
   setInitialPrompt: (prompt: string) => void;
   setSessionTitle: (title: string) => void;
   setFolderId: (folderId: string | null) => void;
+  setTagIds: (tagIds: string[]) => void;
   setSaveAudio: (save: boolean) => void;
   setRecordOnly: (v: boolean) => void;
   setEnableDiarization: (enable: boolean) => void;
@@ -73,26 +78,24 @@ interface LiveTranscriptStoreState {
   toggleMicMute: () => Promise<void>;
   addBookmark: (content?: string | null) => Promise<number | null>;
   clearTranscript: () => void;
-  runMediaImport: (params: {
-    filePath: string;
-    modelId: string;
-    language: string;
-    initialPrompt: string | null;
-    useVad: boolean;
-    enableDiarization: boolean;
-    folderId?: string | null;
-  }) => Promise<ImportedTranscriptionResult | null>;
-  /** Imports several files one after another; `transcribe` false stores only the audio. */
+  /**
+   * Imports several files one after another. Each file has its own name; folder, tags
+   * and what to do with the audio are shared. `transcribe` false stores only the audio.
+   */
   runBatchImport: (params: {
-    filePaths: string[];
+    items: { filePath: string; title: string }[];
     transcribe: boolean;
     modelId: string;
     language: string;
     initialPrompt: string | null;
     useVad: boolean;
     enableDiarization: boolean;
-    folderId?: string | null;
+    folderId: string | null;
+    tagIds: string[];
+    keepAudio: "optimised" | "original" | "none";
   }) => Promise<string[]>;
+  /** Cancels the file being imported and the ones still waiting. */
+  cancelImport: () => Promise<void>;
   clearImportedResult: () => void;
   clearError: () => void;
 }
@@ -121,6 +124,9 @@ export const DEFAULT_VAD: VadConfig = {
   speechPadMs: 200,
 };
 
+/** Set by «Cancelar» while a batch import runs. */
+let importCancelled = false;
+
 export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
   persist(
     (set, get) => ({
@@ -135,6 +141,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       initialPrompt: "",
       sessionTitle: "",
       folderId: null,
+      tagIds: [],
       saveAudio: true,
       recordOnly: false,
       enableDiarization: false,
@@ -176,6 +183,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       setInitialPrompt: (initialPrompt) => set({ initialPrompt }),
       setSessionTitle: (sessionTitle) => set({ sessionTitle }),
       setFolderId: (folderId) => set({ folderId }),
+      setTagIds: (tagIds) => set({ tagIds }),
       setSaveAudio: (saveAudio) => set({ saveAudio }),
       setRecordOnly: (recordOnly) => set({ recordOnly }),
       setEnableDiarization: (enableDiarization) => set({ enableDiarization }),
@@ -237,6 +245,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
             partialIntervalMs: 850,
             sessionTitle: state.sessionTitle.trim() || null,
             folderId: state.folderId,
+            tagIds: state.tagIds,
             saveAudio: state.recordOnly || state.saveAudio,
             recordOnly: state.recordOnly,
           });
@@ -262,6 +271,9 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
             segments: summary.segments.length > 0 ? summary.segments : get().segments,
             lastSummary: summary,
             sessionTitle: "",
+            // Folder and tags are chosen for each recording; the next one starts clean.
+            folderId: null,
+            tagIds: [],
             toggling: false,
           });
         } catch (err) {
@@ -326,36 +338,53 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
 
       clearTranscript: () => set({ partials: {}, segments: [], gaps: [], lastSummary: null }),
 
-      runMediaImport: async (params) => {
-        set({ importingMedia: true, error: null, importedResult: null });
-        try {
-          const importedResult = await importAndTranscribeMedia(params);
-          set({ importingMedia: false, importedResult });
-          return importedResult;
-        } catch (err) {
-          set({ importingMedia: false, error: formatTauriError(err) });
-          return null;
-        }
+      cancelImport: async () => {
+        importCancelled = true;
+        const jobId = get().importQueue?.jobId;
+        if (jobId) await cancelJob(jobId).catch(() => false);
       },
 
       runBatchImport: async (params) => {
-        const total = params.filePaths.length;
+        const total = params.items.length;
         const created: string[] = [];
         const failed: string[] = [];
+        importCancelled = false;
         set({ importingMedia: true, error: null, importedResult: null });
-        for (const [i, filePath] of params.filePaths.entries()) {
-          const name = filePath.split(/[\\/]/).pop() ?? filePath;
-          set({ importQueue: { done: i, total, current: name, failed: [...failed] } });
+        for (const [i, item] of params.items.entries()) {
+          if (importCancelled) break;
+          const name = item.filePath.split(/[\\/]/).pop() ?? item.filePath;
+          const jobId = newJobId();
+          set({ importQueue: { done: i, total, current: name, jobId, failed: [...failed] } });
           try {
             if (params.transcribe) {
-              const r = await importAndTranscribeMedia({ ...params, filePath, saveToLibrary: true });
+              const r = await importAndTranscribeMedia(jobId, {
+                filePath: item.filePath,
+                title: item.title.trim() || null,
+                folderId: params.folderId,
+                tagIds: params.tagIds,
+                keepAudio: params.keepAudio,
+                modelId: params.modelId,
+                language: params.language,
+                initialPrompt: params.initialPrompt,
+                useVad: params.useVad,
+                enableDiarization: params.enableDiarization,
+              });
               if (r.sessionId) created.push(r.sessionId);
             } else {
-              const s = await importAudioOnly(filePath, params.folderId, params.language);
+              const s = await importAudioOnly(item.filePath, {
+                folderId: params.folderId,
+                language: params.language,
+                title: item.title.trim() || null,
+                tagIds: params.tagIds,
+                keepOriginal: params.keepAudio === "original",
+              });
               created.push(s.id);
             }
           } catch (err) {
-            failed.push(`${name}: ${formatTauriError(err)}`);
+            // A file the user cancelled is not an error.
+            if (!importCancelled) failed.push(`${name}: ${formatTauriError(err)}`);
+          } finally {
+            useJobsStore.getState().forget(jobId);
           }
         }
         set({
@@ -377,7 +406,6 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
         selectedModelId: s.selectedModelId,
         language: s.language,
         initialPrompt: s.initialPrompt,
-        folderId: s.folderId,
         saveAudio: s.saveAudio,
         recordOnly: s.recordOnly,
         enableDiarization: s.enableDiarization,
@@ -386,6 +414,8 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       // Deep-merge so a stored vadConfig missing newer keys keeps the defaults.
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<LiveTranscriptStoreState>;
+        // Folder and tags are chosen per recording; an older version stored the folder.
+        delete p.folderId;
         return {
           ...current,
           ...p,

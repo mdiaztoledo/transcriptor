@@ -24,6 +24,8 @@ import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
 import { useModelsStore } from "../../stores/useModelsStore";
 import type { CaptureMode } from "../../types";
 import { Banner, Field, Segmented, Spinner } from "../ui/primitives";
+import { TagChoice } from "../ui/TagChoice";
+import { ImportDialog } from "./ImportDialog";
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
 
 const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic }[] = [
@@ -66,6 +68,8 @@ export function RecorderView() {
   const live = useLiveTranscriptStore();
 
   const [showAdvanced, setShowAdvanced] = useState(false);
+  /** Files picked and waiting for the user to confirm how to import them. */
+  const [importing, setImporting] = useState<{ files: string[]; transcribe: boolean } | null>(null);
   const openModels = useAppStore((s) => s.openModels);
   const [gdprVisible, setGdprVisible] = useState(false);
   const [elapsedTick, setElapsedTick] = useState(0);
@@ -143,16 +147,11 @@ export function RecorderView() {
     });
     const files = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
     if (files.length === 0 || (transcribe && !live.selectedModelId)) return;
-    const created = await live.runBatchImport({
-      filePaths: files,
-      transcribe,
-      modelId: live.selectedModelId,
-      language: live.language,
-      initialPrompt: live.initialPrompt.trim() || null,
-      useVad: vadInstalled,
-      enableDiarization: live.enableDiarization && diarizationReady,
-      folderId: live.folderId,
-    });
+    setImporting({ files, transcribe });
+  };
+
+  const finishImport = async (created: string[]) => {
+    setImporting(null);
     await useLibraryStore.getState().refreshList();
     if (created.length > 0) {
       await selectInLibrary(created[created.length - 1]);
@@ -383,6 +382,10 @@ export function RecorderView() {
             </Field>
           </div>
 
+          <Field label="Etiquetas" hint="Por defecto, ninguna. Solo para esta grabación.">
+            <TagChoice value={live.tagIds} onChange={live.setTagIds} disabled={locked} />
+          </Field>
+
           <Field label="Título" hint="Si lo dejas vacío se usa la fecha y hora.">
             <input
               className="input"
@@ -477,23 +480,7 @@ export function RecorderView() {
         </div>
 
         <div className="shrink-0 space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
-          {live.importQueue ? (
-            <div className="space-y-1">
-              <p className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-                <Spinner />
-                Importando {live.importQueue.done + 1} de {live.importQueue.total}
-              </p>
-              <p className="truncate text-[11px] text-zinc-500" title={live.importQueue.current}>
-                {live.importQueue.current}
-              </p>
-              <div className="h-1 overflow-hidden rounded bg-zinc-200 dark:bg-zinc-800">
-                <div
-                  className="h-full bg-accent-500 transition-all"
-                  style={{ width: `${(live.importQueue.done / live.importQueue.total) * 100}%` }}
-                />
-              </div>
-            </div>
-          ) : (
+          {
             <>
               <button
                 type="button"
@@ -515,9 +502,19 @@ export function RecorderView() {
                 Importar solo el audio…
               </button>
             </>
-          )}
+          }
         </div>
       </aside>
+
+      {importing && (
+        <ImportDialog
+          files={importing.files}
+          transcribe={importing.transcribe}
+          vadInstalled={vadInstalled}
+          diarizationReady={diarizationReady}
+          onClose={(created) => void finishImport(created)}
+        />
+      )}
 
       {/* Live column */}
       <div className="flex min-w-0 flex-1 flex-col gap-3 p-3">

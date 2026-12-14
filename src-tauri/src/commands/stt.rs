@@ -129,7 +129,7 @@ pub async fn start_live_transcription(
     let use_gpu = should_use_gpu(&state)?;
 
     let session_id = {
-        let db = state
+        let mut db = state
             .db
             .lock()
             .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
@@ -171,6 +171,12 @@ pub async fn start_live_transcription(
             audio_path: None,
             folder_id: config.folder_id.clone(),
         })?;
+        if !config.tag_ids.is_empty() {
+            // Best effort: a tag that was deleted meanwhile is ignored, never blocks recording.
+            if let Err(err) = db.set_tags_on_sessions(std::slice::from_ref(&created.id), &config.tag_ids, &[]) {
+                tracing::warn!(error = %err, "No se pudieron poner las etiquetas a la sesión nueva");
+            }
+        }
         created.id
     };
 
@@ -450,8 +456,13 @@ pub async fn import_audio_only(
     file_path: String,
     folder_id: Option<String>,
     language: Option<String>,
+    title: Option<String>,
+    tag_ids: Option<Vec<String>>,
+    keep_original: Option<bool>,
 ) -> Result<crate::db::sessions::SessionSummaryRecord, AppError> {
     let media_path = PathBuf::from(file_path.trim());
+    let tag_ids = tag_ids.unwrap_or_default();
+    let keep_original = keep_original.unwrap_or(false);
     let (format, kbps) = audio_format_setting(&state);
     let audio_dir = state.audio_dir.clone();
     let db_arc = Arc::clone(&state.db);
@@ -460,22 +471,39 @@ pub async fn import_audio_only(
         if samples.is_empty() {
             return Err(AppError::Audio("El archivo no contiene audio.".to_string()));
         }
-        let out = AudioOutput::new(&audio_dir, &uuid::Uuid::new_v4().to_string(), format, kbps);
-        let mut sink = crate::audio::codec::AudioSink::create(&out.live_path(), out.live_format(), out.bitrate_kbps)?;
-        for block in samples.chunks(crate::audio::TARGET_SAMPLE_RATE as usize) {
-            sink.write(block)?;
-        }
-        sink.finish()?;
-        out.finalize()?;
-        let saved = out.path.to_string_lossy().into_owned();
-        let title = media_path
-            .file_stem()
-            .and_then(|s| s.to_str())
+        let id = uuid::Uuid::new_v4().to_string();
+        let saved = if keep_original {
+            let ext = media_path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+            let target = audio_dir.join(format!("{id}.{ext}"));
+            std::fs::create_dir_all(&audio_dir)?;
+            std::fs::copy(&media_path, &target)
+                .map_err(|e| AppError::Audio(format!("No se pudo copiar el audio original ({e}).")))?;
+            target.to_string_lossy().into_owned()
+        } else {
+            let out = AudioOutput::new(&audio_dir, &id, format, kbps);
+            let mut sink = crate::audio::codec::AudioSink::create(&out.live_path(), out.live_format(), out.bitrate_kbps)?;
+            for block in samples.chunks(crate::audio::TARGET_SAMPLE_RATE as usize) {
+                sink.write(block)?;
+            }
+            sink.finish()?;
+            out.finalize()?;
+            out.path.to_string_lossy().into_owned()
+        };
+        let title = title
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Archivo importado")
-            .to_string();
-        let db = db_arc
+            .map(ToString::to_string)
+            .or_else(|| {
+                media_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| "Archivo importado".to_string());
+        let mut db = db_arc
             .lock()
             .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
         let session = db.create_session(&CreateSessionInput {
@@ -489,75 +517,153 @@ pub async fn import_audio_only(
             folder_id,
         })?;
         db.finish_session(&session.id, duration_ms, Some(saved))?;
+        if !tag_ids.is_empty() {
+            db.set_tags_on_sessions(std::slice::from_ref(&session.id), &tag_ids, &[])?;
+        }
         db.get_session_summary(&session.id)
     })
     .await
     .map_err(|err| AppError::Audio(format!("No se pudo importar el archivo ({err}).")))?
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the user chose for one imported file.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOptions {
+    pub file_path: String,
+    /// Session name; empty uses the file name.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
+    /// "optimised" (default), "original" or "none".
+    #[serde(default)]
+    pub keep_audio: Option<String>,
+    pub model_id: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub initial_prompt: Option<String>,
+    #[serde(default)]
+    pub use_vad: Option<bool>,
+    #[serde(default)]
+    pub enable_diarization: Option<bool>,
+}
+
+/// Forecast shown in the import dialog before anything starts.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportForecast {
+    pub file_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// Audio length, read from the file (cheap for most formats, a decode for the rest).
+    pub audio_ms: Option<u64>,
+    /// Time to transcribe it, from this model's speed on this PC.
+    pub estimate_ms: Option<u64>,
+    /// Whether the estimate comes from a real earlier run ("learned") or is a cautious guess.
+    pub estimate_is_learned: bool,
+    pub optimised_bytes: Option<u64>,
+}
+
+/// Looks at the files and says how long each would take with the chosen model.
+#[tauri::command]
+pub async fn forecast_imports(
+    state: State<'_, AppState>,
+    file_paths: Vec<String>,
+    model_id: String,
+) -> Result<Vec<ImportForecast>, AppError> {
+    let (_, engine) = resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;
+    let gpu = should_use_gpu(&state)?;
+    let key = crate::jobs::speed_key(&model_id, engine.as_hardware_label(), gpu);
+    let book = crate::jobs::SpeedBook::load(&crate::jobs::speeds_path(&state.app_data_dir));
+    let learned = book.get(&key);
+    let (fmt, kbps) = audio_format_setting(&state);
+    tokio::task::spawn_blocking(move || {
+        file_paths
+            .into_iter()
+            .map(|p| {
+                let path = PathBuf::from(p.trim());
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                // Header first (instant); a full decode only when the container states no length.
+                let audio_ms = crate::audio::importer::probe_duration_ms(&path)
+                    .or_else(|| crate::audio::codec::audio_duration_ms(&path));
+                let speed = learned.unwrap_or_else(|| crate::jobs::default_speed(gpu));
+                // The decode and speech analysis add a small fixed share on top.
+                let estimate_ms = audio_ms.map(|ms| crate::jobs::estimate_ms(ms, speed) + ms / 40);
+                let optimised_bytes = audio_ms.map(|ms| match fmt {
+                    AudioFormat::Opus | AudioFormat::Mp3 => ms * u64::from(kbps) / 8,
+                    AudioFormat::Flac => ms * 18,
+                    AudioFormat::Wav => ms * 32,
+                });
+                ImportForecast {
+                    file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    file_path: path.to_string_lossy().into_owned(),
+                    size_bytes: size,
+                    audio_ms,
+                    estimate_ms,
+                    estimate_is_learned: learned.is_some(),
+                    optimised_bytes,
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|err| AppError::Audio(format!("No se pudo calcular la previsión ({err}).")))
+}
+
+/// Imports one file as a session: transcribes it with progress the UI can follow
+/// (`job:progress`) and cancel (`cancel_job`). Returns when it is finished.
 #[tauri::command]
 pub async fn import_and_transcribe_media(
+    app: AppHandle,
     state: State<'_, AppState>,
-    file_path: String,
-    model_id: String,
-    language: Option<String>,
-    initial_prompt: Option<String>,
-    use_vad: Option<bool>,
-    enable_diarization: Option<bool>,
-    save_to_library: Option<bool>,
-    folder_id: Option<String>,
+    job_id: String,
+    options: ImportOptions,
 ) -> Result<ImportedTranscriptionResult, AppError> {
     let (model_path, model_engine) =
-        resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;
-
-    let vad_path = if use_vad.unwrap_or(true) {
+        resolve_model_with_engine(&options.model_id, &state.models_dir, &state.registry_path)?;
+    let vad_path = if options.use_vad.unwrap_or(true) {
         Some(
-            resolve_model_path(
-                SILERO_VAD_MODEL_ID,
-                &state.models_dir,
-                &state.registry_path,
-            )
-            .map_err(|_| {
+            resolve_model_path(SILERO_VAD_MODEL_ID, &state.models_dir, &state.registry_path).map_err(|_| {
                 AppError::Model(
-                    "Silero VAD v5 no está descargado todavía. Descárgalo o desactiva el filtro VAD."
-                        .to_string(),
+                    "Silero VAD v5 no está descargado todavía. Descárgalo o desactiva el filtro VAD.".to_string(),
                 )
             })?,
         )
     } else {
         None
     };
-
-    let diarization_paths =
-        resolve_diarization_paths(&state, enable_diarization.unwrap_or(false))?;
+    let diarization_paths = resolve_diarization_paths(&state, options.enable_diarization.unwrap_or(false))?;
     let use_gpu = should_use_gpu(&state)?;
-    let media_path = PathBuf::from(file_path.trim());
-    let should_save = save_to_library.unwrap_or(true);
+    let media_path = PathBuf::from(options.file_path.trim());
+    if !media_path.is_file() {
+        return Err(AppError::Audio(format!("No se encuentra el archivo {}.", media_path.display())));
+    }
     let db_arc = Arc::clone(&state.db);
     let audio_dir = state.audio_dir.clone();
-    let audio_format_choice = audio_format_setting(&state);
+    let (format, kbps) = audio_format_setting(&state);
+    let speeds = crate::jobs::speeds_path(&state.app_data_dir);
+    let key = crate::jobs::speed_key(&options.model_id, model_engine.as_hardware_label(), use_gpu);
+    let prior = crate::jobs::SpeedBook::load(&speeds).get(&key);
+    let cancel = state.jobs.register(&job_id);
+    let jobs = Arc::clone(&state.jobs);
+    let job_id_for_cleanup = job_id.clone();
 
-    let resolved_prompt = if initial_prompt
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or("")
-        .is_empty()
-    {
-        if let Some(fid) = folder_id.as_deref() {
-            let db = db_arc
+    let resolved_prompt = match options.initial_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => Some(p.to_string()),
+        None => match options.folder_id.as_deref() {
+            Some(fid) => db_arc
                 .lock()
-                .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
-            db.get_folder_vocabulary(fid)?
-        } else {
-            None
-        }
-    } else {
-        initial_prompt
+                .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?
+                .get_folder_vocabulary(fid)?,
+            None => None,
+        },
     };
-
-    let options = TranscribeOptions {
-        language: language.unwrap_or_else(|| "es".to_string()),
+    let transcribe_options = TranscribeOptions {
+        language: options.language.clone().unwrap_or_else(|| "es".to_string()),
         initial_prompt: resolved_prompt,
         translate: false,
         threads: None,
@@ -565,57 +671,77 @@ pub async fn import_and_transcribe_media(
         preview: false,
     };
 
-    tokio::task::spawn_blocking(move || {
-        let diarizer = match diarization_paths {
-            Some((seg, emb)) => Some(SherpaDiarizer::load(&seg, &emb, 0.5)?),
-            None => None,
-        };
+    let file_label = media_path.file_name().and_then(|n| n.to_str()).unwrap_or("audio").to_string();
+    let title = options
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| media_path.file_stem().and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+        .unwrap_or_else(|| "Archivo importado".to_string());
+    let keep_choice = options.keep_audio.clone().unwrap_or_else(|| "optimised".to_string());
+    let model_id = options.model_id.clone();
+    let folder_id = options.folder_id.clone();
+    let tag_ids = options.tag_ids.clone();
+    let app_for_job = app.clone();
 
-        let pending_audio = if should_save {
-            let (format, kbps) = audio_format_choice;
-            Some(AudioOutput::new(&audio_dir, &uuid::Uuid::new_v4().to_string(), format, kbps))
-        } else {
-            None
-        };
-
-        let mut result = transcribe_media_file(
-            &media_path,
-            &model_id,
-            model_engine,
-            &model_path,
-            vad_path.as_deref(),
-            diarizer.as_ref(),
-            &options,
-            &VadConfig::default(),
-            pending_audio.as_ref(),
-        )?;
-
-        if should_save {
-            let title = media_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Archivo importado")
-                .to_string();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mut tracker = crate::jobs::JobTracker::new(
+            Some(app_for_job),
+            job_id.clone(),
+            crate::jobs::JobKind::Import,
+            file_label.clone(),
+            prior,
+            cancel,
+        );
+        let run = || -> Result<ImportedTranscriptionResult, AppError> {
+            let diarizer = match diarization_paths {
+                Some((seg, emb)) => Some(SherpaDiarizer::load(&seg, &emb, 0.5)?),
+                None => None,
+            };
+            let keep = match keep_choice.as_str() {
+                "none" => crate::audio::importer::KeepAudio::No,
+                "original" => crate::audio::importer::KeepAudio::Original(audio_dir.clone()),
+                _ => crate::audio::importer::KeepAudio::Optimised(AudioOutput::new(
+                    &audio_dir,
+                    &uuid::Uuid::new_v4().to_string(),
+                    format,
+                    kbps,
+                )),
+            };
+            let mut result = transcribe_media_file(
+                &media_path,
+                &model_id,
+                model_engine,
+                &model_path,
+                vad_path.as_deref(),
+                diarizer.as_ref(),
+                &transcribe_options,
+                &VadConfig::default(),
+                &keep,
+                Some(&mut tracker),
+            )?;
+            let speech_ms = result.segments.iter().map(|s| s.end_ms.saturating_sub(s.start_ms)).sum::<u64>();
+            if let Some(speed) = tracker.measured_speed(speech_ms.max(result.duration_ms / 2)) {
+                let mut book = crate::jobs::SpeedBook::load(&speeds);
+                book.record(&key, speed);
+                book.save(&speeds);
+            }
 
             let mut db = db_arc
                 .lock()
                 .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
             let session = db.create_session(&CreateSessionInput {
-                title,
+                title: title.clone(),
                 capture_mode: "imported".to_string(),
-                source_app: media_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(ToString::to_string),
+                source_app: Some(file_label.clone()),
                 stt_model: model_id.clone(),
                 stt_engine: model_engine.as_hardware_label().to_string(),
-                language: options.language.clone(),
+                language: transcribe_options.language.clone(),
                 audio_path: result.audio_path.clone(),
-                folder_id,
+                folder_id: folder_id.clone(),
             })?;
-
             let new_segments: Vec<NewSegmentInput> = result
                 .segments
                 .iter()
@@ -628,23 +754,34 @@ pub async fn import_and_transcribe_media(
                     confidence: None,
                 })
                 .collect();
-
             db.insert_segments_batch(&session.id, &new_segments)?;
             db.finish_session(&session.id, result.duration_ms, result.audio_path.clone())?;
+            if !tag_ids.is_empty() {
+                db.set_tags_on_sessions(std::slice::from_ref(&session.id), &tag_ids, &[])?;
+            }
             result.session_id = Some(session.id);
+            Ok(result)
+        };
+        let outcome = run();
+        match &outcome {
+            Ok(r) => tracker.finished(r.session_id.clone(), &format!("{} fragmentos transcritos.", r.segments.len())),
+            Err(err) => tracker.failed(&err.to_string()),
         }
-
-        Ok(result)
+        outcome
     })
     .await
-    .map_err(|err| {
-        AppError::Stt(format!(
-            "No se pudo completar la importación multimedia ({err})."
-        ))
-    })?
+    .map_err(|err| AppError::Stt(format!("No se pudo completar la importación multimedia ({err}).")));
+    jobs.remove(&job_id_for_cleanup);
+    outcome?
 }
 
-/// Progress of a (re)transcription of a saved session.
+/// Stops a running import or retranscription. Nothing is saved for a cancelled import.
+#[tauri::command]
+pub fn cancel_job(state: State<'_, AppState>, job_id: String) -> bool {
+    state.jobs.cancel(&job_id)
+}
+
+/// Progress of filling the untranscribed gaps of a session.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetranscribeProgressEvent {
@@ -653,21 +790,63 @@ pub struct RetranscribeProgressEvent {
     pub message: String,
 }
 
+/// Forecast for transcribing a saved session again.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetranscribeForecast {
+    pub audio_ms: Option<u64>,
+    pub estimate_ms: Option<u64>,
+    pub estimate_is_learned: bool,
+}
+
+/// How long transcribing this session's audio again would take with a given model.
+#[tauri::command]
+pub async fn forecast_retranscribe(
+    state: State<'_, AppState>,
+    session_id: String,
+    model_id: String,
+) -> Result<RetranscribeForecast, AppError> {
+    let (_, engine) = resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;
+    let gpu = should_use_gpu(&state)?;
+    let key = crate::jobs::speed_key(&model_id, engine.as_hardware_label(), gpu);
+    let learned = crate::jobs::SpeedBook::load(&crate::jobs::speeds_path(&state.app_data_dir)).get(&key);
+    let (audio_path, session_ms) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+        let s = db.get_session_summary(&session_id)?;
+        (s.audio_path, s.duration_ms)
+    };
+    // The session's own length is known without opening the audio.
+    let audio_ms = if session_ms > 0 {
+        Some(session_ms)
+    } else {
+        audio_path.as_deref().and_then(|p| crate::audio::codec::audio_duration_ms(std::path::Path::new(p)))
+    };
+    let speed = learned.unwrap_or_else(|| crate::jobs::default_speed(gpu));
+    Ok(RetranscribeForecast {
+        audio_ms,
+        estimate_ms: audio_ms.map(|ms| crate::jobs::estimate_ms(ms, speed) + ms / 40),
+        estimate_is_learned: learned.is_some(),
+    })
+}
+
 /// Transcribes a saved session again from its audio, with another model or
-/// options. Notes, tags, folder and AI documents are kept; only the text changes.
+/// options. Notes, tags, folder and AI documents are kept; only the text changes, and
+/// only once the new transcription is complete (a cancelled run changes nothing).
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn retranscribe_session(
     app: AppHandle,
     state: State<'_, AppState>,
+    job_id: String,
     session_id: String,
     model_id: String,
     language: Option<String>,
     initial_prompt: Option<String>,
     enable_diarization: Option<bool>,
 ) -> Result<crate::db::sessions::SessionDetail, AppError> {
-    use tauri::Emitter;
-
     if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
@@ -678,7 +857,7 @@ pub async fn retranscribe_session(
     let use_gpu = should_use_gpu(&state)?;
     let db_arc = Arc::clone(&state.db);
 
-    let (audio_path, capture_mode, folder_vocab, current_language) = {
+    let (audio_path, capture_mode, folder_vocab, current_language, title) = {
         let db = db_arc
             .lock()
             .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
@@ -687,7 +866,7 @@ pub async fn retranscribe_session(
             Some(f) => db.get_folder_vocabulary(f)?,
             None => None,
         };
-        (summary.audio_path, summary.capture_mode, vocab, summary.language)
+        (summary.audio_path, summary.capture_mode, vocab, summary.language, summary.title)
     };
     let Some(audio_path) = audio_path.filter(|p| std::path::Path::new(p).is_file()) else {
         return Err(AppError::Stt(
@@ -707,75 +886,80 @@ pub async fn retranscribe_session(
         preview: false,
     };
 
-    let emit = {
-        let app = app.clone();
-        let sid = session_id.clone();
-        move |status: &str, message: &str| {
-            let _ = app.emit(
-                "session:retranscribe-progress",
-                RetranscribeProgressEvent {
-                    session_id: sid.clone(),
-                    status: status.to_string(),
-                    message: message.to_string(),
-                },
-            );
-        }
-    };
-    emit("running", "Transcribiendo el audio guardado…");
-
+    let speeds = crate::jobs::speeds_path(&state.app_data_dir);
+    let key = crate::jobs::speed_key(&model_id, model_engine.as_hardware_label(), use_gpu);
+    let prior = crate::jobs::SpeedBook::load(&speeds).get(&key);
+    let cancel = state.jobs.register(&job_id);
+    let jobs = Arc::clone(&state.jobs);
+    let job_id_for_cleanup = job_id.clone();
     let sid = session_id.clone();
+    let app_for_job = app.clone();
+
     let result = tokio::task::spawn_blocking(move || {
-        let diarizer = match diarization_paths {
-            Some((seg, emb)) => Some(SherpaDiarizer::load(&seg, &emb, 0.5)?),
-            None => None,
+        let mut tracker = crate::jobs::JobTracker::new(
+            Some(app_for_job),
+            job_id,
+            crate::jobs::JobKind::Retranscribe,
+            title,
+            prior,
+            cancel,
+        );
+        let run = || -> Result<crate::db::sessions::SessionDetail, AppError> {
+            let diarizer = match diarization_paths {
+                Some((seg, emb)) => Some(SherpaDiarizer::load(&seg, &emb, 0.5)?),
+                None => None,
+            };
+            // The session audio is a mono mix of both channels, so the you/them split of
+            // live capture can't be recovered: segments are labelled only by diarization.
+            let res = transcribe_media_file(
+                std::path::Path::new(&audio_path),
+                &model_id,
+                model_engine,
+                &model_path,
+                vad_path.as_deref(),
+                diarizer.as_ref(),
+                &options,
+                &VadConfig::default(),
+                &crate::audio::importer::KeepAudio::No,
+                Some(&mut tracker),
+            )?;
+            let speech_ms = res.segments.iter().map(|s| s.end_ms.saturating_sub(s.start_ms)).sum::<u64>();
+            if let Some(speed) = tracker.measured_speed(speech_ms.max(res.duration_ms / 2)) {
+                let mut book = crate::jobs::SpeedBook::load(&speeds);
+                book.record(&key, speed);
+                book.save(&speeds);
+            }
+            let channel = if capture_mode == "micOnly" { "mic" } else { "mixed" };
+            let segments: Vec<NewSegmentInput> = res
+                .segments
+                .iter()
+                .map(|seg| NewSegmentInput {
+                    speaker_label: seg.speaker_label.clone(),
+                    channel: channel.to_string(),
+                    start_ms: seg.start_ms,
+                    end_ms: seg.end_ms,
+                    text: seg.text.clone(),
+                    confidence: None,
+                })
+                .collect();
+            let mut db = db_arc
+                .lock()
+                .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+            db.replace_session_segments(&sid, &segments, &model_id, model_engine.as_hardware_label(), &options.language)?;
+            if res.duration_ms > 0 {
+                db.finalize_session_now(&sid, Some(res.duration_ms), None)?;
+            }
+            db.get_session_detail(&sid)
         };
-        // The session WAV is a mono mix of both channels, so the you/them split of
-        // live capture can't be recovered: segments are labelled only by diarization.
-        let res = transcribe_media_file(
-            std::path::Path::new(&audio_path),
-            &model_id,
-            model_engine,
-            &model_path,
-            vad_path.as_deref(),
-            diarizer.as_ref(),
-            &options,
-            &VadConfig::default(),
-            None,
-        )?;
-        let channel = if capture_mode == "micOnly" { "mic" } else { "mixed" };
-        let segments: Vec<NewSegmentInput> = res
-            .segments
-            .iter()
-            .map(|seg| NewSegmentInput {
-                speaker_label: seg.speaker_label.clone(),
-                channel: channel.to_string(),
-                start_ms: seg.start_ms,
-                end_ms: seg.end_ms,
-                text: seg.text.clone(),
-                confidence: None,
-            })
-            .collect();
-        let mut db = db_arc
-            .lock()
-            .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
-        db.replace_session_segments(
-            &sid,
-            &segments,
-            &model_id,
-            model_engine.as_hardware_label(),
-            &options.language,
-        )?;
-        if res.duration_ms > 0 {
-            db.finalize_session_now(&sid, Some(res.duration_ms), None)?;
+        let outcome = run();
+        match &outcome {
+            Ok(d) => tracker.finished(Some(sid.clone()), &format!("{} fragmentos transcritos.", d.segments.len())),
+            Err(err) => tracker.failed(&err.to_string()),
         }
-        db.get_session_detail(&sid)
+        outcome
     })
     .await
-    .map_err(|err| AppError::Stt(format!("No se pudo volver a transcribir ({err}).")))?;
-
-    match &result {
-        Ok(d) => emit("completed", &format!("{} fragmentos transcritos.", d.segments.len())),
-        Err(err) => emit("error", &err.to_string()),
-    }
-    result
+    .map_err(|err| AppError::Stt(format!("No se pudo volver a transcribir ({err}).")));
+    jobs.remove(&job_id_for_cleanup);
+    result?
 }

@@ -53,6 +53,9 @@ pub struct LiveSessionConfig {
     pub session_title: Option<String>,
     #[serde(default)]
     pub folder_id: Option<String>,
+    /// Tags to put on the session when it is created.
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
     #[serde(default = "default_save_audio")]
     pub save_audio: bool,
     /// Record audio only; transcribe later from the Library.
@@ -1872,6 +1875,7 @@ mod tests {
             partial_interval_ms: None,
             session_title: None,
             folder_id: None,
+            tag_ids: Vec::new(),
             save_audio: true,
             record_only: true,
         };
@@ -1951,7 +1955,7 @@ mod tests {
             let config = LiveSessionConfig {
                 capture: CaptureConfig { mode: crate::audio::CaptureMode::MicOnly, ..CaptureConfig::default() },
                 model_id: String::new(), language: "es".into(), initial_prompt: None, vad: VadConfig::default(),
-                enable_diarization: false, partial_interval_ms: None, session_title: None, folder_id: None,
+                enable_diarization: false, partial_interval_ms: None, session_title: None, folder_id: None, tag_ids: Vec::new(),
                 save_audio: true, record_only: true,
             };
             let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
@@ -2160,6 +2164,7 @@ mod tests {
             partial_interval_ms: Some(450),
             session_title: None,
             folder_id: None,
+            tag_ids: Vec::new(),
             save_audio: false,
             record_only: false,
         };

@@ -22,6 +22,8 @@ pub struct AppState {
     pub whisper: Arc<Mutex<WhisperEngine>>,
     pub live_pipeline: Arc<LivePipelineManager>,
     pub ai_streams: Arc<AiStreamRegistry>,
+    /// Imports and retranscriptions in progress (progress, cancel).
+    pub jobs: Arc<crate::jobs::JobRegistry>,
     pub local_llm: Arc<crate::ai::local_llm::LocalLlmServer>,
     /// `%LOCALAPPDATA%\\com.transcriptor.app`: runtime files and the bootstrap
     /// `locations.json` that points to the (movable) data and models folders.

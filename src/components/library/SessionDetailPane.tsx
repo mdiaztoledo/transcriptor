@@ -31,6 +31,9 @@ import { useModelsStore } from "../../stores/useModelsStore";
 import { useAiStore } from "../../stores/useAiStore";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
+import { useJobsStore } from "../../stores/useJobsStore";
+import { JobProgressBar } from "../ui/JobProgressBar";
+import { forecastRetranscribe, type RetranscribeForecast } from "../../lib/tauri";
 import type { ExportFormat, ExportOptions, NoteRecord, SegmentRecord, SessionSummaryRecord, TagRecord } from "../../types";
 import { AudioPlayerBar } from "../transcript/AudioPlayerBar";
 import { SessionAudioPanel } from "./SessionAudioPanel";
@@ -149,7 +152,9 @@ function RetranscribeDialog({
   /** Transcribe only the stretches that were recorded without text. */
   gapsOnly?: boolean;
 }) {
-  const { retranscribe, transcribeGaps, retranscribing: busyAny, retranscribingSessionId } = useLibraryStore();
+  const { retranscribe, transcribeGaps, cancelRetranscribe, retranscribing: busyAny, retranscribingSessionId, retranscribingJobId } = useLibraryStore();
+  const job = useJobsStore((s) => (retranscribingJobId ? s.jobs[retranscribingJobId] : undefined));
+  const [forecast, setForecast] = useState<RetranscribeForecast | null>(null);
   // Busy only when this session is the one being transcribed.
   const retranscribing = busyAny && retranscribingSessionId === session.id;
   const models = useModelsStore((s) => s.models);
@@ -171,6 +176,20 @@ function RetranscribeDialog({
   useEffect(() => {
     if (sttModels.length && !sttModels.some((m) => m.id === modelId)) setModelId(sttModels[0].id);
   }, [sttModels, modelId]);
+  // How long it should take with the chosen model, from its real speed on this PC.
+  useEffect(() => {
+    if (!modelId || gapsOnly) {
+      setForecast(null);
+      return;
+    }
+    let alive = true;
+    forecastRetranscribe(session.id, modelId)
+      .then((f) => alive && setForecast(f))
+      .catch(() => alive && setForecast(null));
+    return () => {
+      alive = false;
+    };
+  }, [session.id, modelId, gapsOnly]);
 
   return (
     <div className="shrink-0 space-y-3 border-b border-zinc-200 bg-zinc-50 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -228,7 +247,22 @@ function RetranscribeDialog({
           Distinguir hablantes {!diarizationReady && "(descarga los modelos de diarización en Modelos)"}
         </label>
       )}
+      {!gapsOnly && !retranscribing && forecast?.estimateMs != null && (
+        <p className="text-xs text-zinc-600 dark:text-zinc-300">
+          Audio {forecast.audioMs != null ? formatDuration(forecast.audioMs) : "?"} · tiempo estimado{" "}
+          <strong>≈ {formatDuration(forecast.estimateMs)}</strong>{" "}
+          <span className="text-zinc-500">
+            {forecast.estimateIsLearned ? "(velocidad real de este PC con este modelo)" : "(estimación; se afinará con el uso)"}
+          </span>
+        </p>
+      )}
+      {retranscribing && !gapsOnly && <JobProgressBar job={job} />}
       <div className="flex justify-end gap-2">
+        {retranscribing && !gapsOnly && (
+          <button type="button" className="btn" onClick={() => void cancelRetranscribe()}>
+            Cancelar
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-primary"
@@ -247,7 +281,7 @@ function RetranscribeDialog({
           }
         >
           {retranscribing && <Spinner />}
-          {retranscribing ? "Transcribiendo… puede tardar unos minutos" : "Transcribir"}
+          {retranscribing ? "Transcribiendo…" : "Transcribir"}
         </button>
       </div>
     </div>

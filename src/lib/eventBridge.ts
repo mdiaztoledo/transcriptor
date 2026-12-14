@@ -7,6 +7,7 @@ import {
   onAppShortcut,
   onAudioDeviceEvent,
   onAudioLevels,
+  onJobProgress,
   onModelDownloadProgress,
   onRagReindexProgress,
   onTranscriptFinal,
@@ -14,6 +15,7 @@ import {
 } from "./tauri";
 import { useAiStore } from "../stores/useAiStore";
 import { useAudioStore } from "../stores/useAudioStore";
+import { useJobsStore } from "../stores/useJobsStore";
 import { useLiveTranscriptStore } from "../stores/useLiveTranscriptStore";
 import { useModelsStore } from "../stores/useModelsStore";
 import { useRagStore } from "../stores/useRagStore";
@@ -59,6 +61,7 @@ export function useNativeEventBridge() {
       onTranscriptPartial(live.applyPartial),
       onTranscriptFinal(live.applyFinal),
       onAudioLevels(audio.setLevels),
+      onJobProgress(useJobsStore.getState().apply),
       onAudioDeviceEvent(audio.setLastDeviceEvent),
       onModelDownloadProgress(models.applyProgress),
       onRagReindexProgress(rag.setReindexProgress),
