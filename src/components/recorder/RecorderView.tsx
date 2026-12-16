@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppWindow,
@@ -30,6 +31,8 @@ import { FolderChoice } from "../ui/FolderChoice";
 import { ImportDialog, MEDIA_EXTENSIONS } from "./ImportDialog";
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
 import { AudioMeters } from "./AudioMeters";
+import { QuietTranscriptNotice } from "./QuietTranscriptNotice";
+import { usePerformanceStore, wantsLiveText } from "../../stores/usePerformanceStore";
 
 const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic }[] = [
   { mode: "dual", title: "Reunión", hint: "Tu micrófono + el audio del equipo", icon: Headphones },
@@ -39,20 +42,47 @@ const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic 
 ];
 
 
+/**
+ * The recording clock. It ticks on its own, so only these few characters are redrawn
+ * twice a second, not the whole recording screen.
+ */
+const ElapsedClock = memo(function ElapsedClock({ active, paused, baseMs }: { active: boolean; paused: boolean; baseMs: number }) {
+  const [ms, setMs] = useState(baseMs);
+  useEffect(() => {
+    setMs(baseMs);
+    if (!active || paused) return;
+    const started = Date.now() - baseMs;
+    const t = setInterval(() => setMs(Date.now() - started), 500);
+    return () => clearInterval(t);
+  }, [active, paused, baseMs]);
+  return <>{formatShortClock(active ? ms : 0)}</>;
+});
+
 export function RecorderView() {
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const audio = useAudioStore();
   const { models, loadCatalog } = useModelsStore();
   const refreshLibrary = useLibraryStore((s) => s.refreshList);
   const selectInLibrary = useLibraryStore((s) => s.selectSession);
-  const live = useLiveTranscriptStore();
+  // Everything except the live text: a new phrase or provisional line must not redraw
+  // this whole screen (devices, lists, options), only the transcript pane.
+  const live = useLiveTranscriptStore(
+    useShallow((s) => {
+      const { segments: _s, partials: _p, gaps: _g, ...rest } = s;
+      void _s;
+      void _p;
+      void _g;
+      return rest;
+    })
+  );
 
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const performanceMode = usePerformanceStore((s) => s.performanceMode);
+  const wantsLive = usePerformanceStore(wantsLiveText);
   /** Files picked and waiting for the user to confirm how to import them. */
   const [importing, setImporting] = useState<{ files: string[]; transcribe: boolean } | null>(null);
   const openModels = useAppStore((s) => s.openModels);
   const [gdprVisible, setGdprVisible] = useState(false);
-  const [elapsedTick, setElapsedTick] = useState(0);
 
   useEffect(() => {
     void audio.loadSources();
@@ -65,14 +95,7 @@ export function RecorderView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Local 1 s ticker for the big timer.
-  useEffect(() => {
-    if (!live.status.active || live.status.paused) return;
-    const started = Date.now() - live.status.elapsedMs;
-    setElapsedTick(live.status.elapsedMs);
-    const t = setInterval(() => setElapsedTick(Date.now() - started), 500);
-    return () => clearInterval(t);
-  }, [live.status.active, live.status.paused, live.status.elapsedMs]);
+
 
   const sttModels = useMemo(
     () =>
@@ -114,7 +137,6 @@ export function RecorderView() {
     !locked && !missingSetup && (recordOnly || Boolean(live.selectedModelId)) && !(showProcess && !config.targetPid);
 
 
-  const elapsed = isLive ? (live.status.paused ? live.status.elapsedMs : elapsedTick) : 0;
   const error = audio.error || live.error;
 
   /** Picks one or more files; each becomes a session (transcribed now or audio only). */
@@ -395,6 +417,25 @@ export function RecorderView() {
                   <input type="checkbox" className="checkbox mt-0.5" checked={recordOnly || live.saveAudio} disabled={locked || recordOnly} onChange={(e) => live.setSaveAudio(e.target.checked)} />
                   <span>Guardar el audio para poder reproducirlo después</span>
                 </label>
+                {!recordOnly && (
+                  <label className={`flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300 ${performanceMode ? "opacity-50" : ""}`}>
+                    <input
+                      type="checkbox"
+                      className="checkbox mt-0.5"
+                      checked={wantsLive}
+                      disabled={performanceMode}
+                      onChange={(e) => usePerformanceStore.getState().setLiveText(e.target.checked)}
+                    />
+                    <span>
+                      Mostrar el texto mientras se habla
+                      <span className="block text-[11px] text-zinc-500">
+                        {performanceMode
+                          ? "Desactivado por el modo rendimiento."
+                          : "Si lo desactivas, el modelo solo transcribe frases terminadas (sin borradores): va más desahogado. El texto guardado es el mismo. Se puede cambiar durante la grabación."}
+                      </span>
+                    </span>
+                  </label>
+                )}
                 <label className="flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                   <input
                     type="checkbox"
@@ -544,7 +585,7 @@ export function RecorderView() {
                 isLive ? (live.status.paused ? "text-amber-600" : "text-zinc-900 dark:text-zinc-50") : "text-zinc-300 dark:text-zinc-700"
               }`}
             >
-              {formatShortClock(elapsed)}
+              <ElapsedClock active={isLive} paused={live.status.paused} baseMs={live.status.elapsedMs} />
             </span>
             {isLive && (
               <span className={`text-xs font-medium ${live.status.paused ? "text-amber-600" : "text-red-600 dark:text-red-400"}`}>
@@ -559,13 +600,16 @@ export function RecorderView() {
             )}
           </div>
 
-          {audio.showMeters && monitoring ? (
+          {performanceMode ? (
+            <div className="flex-1 text-[11px] text-zinc-400">Modo rendimiento: sin canales ni texto en vivo.</div>
+          ) : audio.showMeters && monitoring ? (
             <AudioMeters showMic={showMic} showOther={showOutput || showProcess} otherLabel={showProcess ? "Aplicación" : "Los demás"} />
           ) : (
             <div className="flex-1 text-[11px] text-zinc-400">
               {audio.showMeters ? "Los canales se ven al grabar o con «Probar audio»." : ""}
             </div>
           )}
+          {!performanceMode && (
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -580,6 +624,7 @@ export function RecorderView() {
             <Activity className="h-3.5 w-3.5" />
             {audio.showMeters ? "Ocultar canales" : "Ver canales"}
           </button>
+          )}
 
           {!isLive && (
             <button
@@ -628,8 +673,15 @@ export function RecorderView() {
           <Banner
             tone="warning"
             action={
-              !audio.showMeters ? (
-                <button type="button" className="btn btn-sm" onClick={() => audio.setShowMeters(true)}>
+              !audio.showMeters || performanceMode ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    usePerformanceStore.getState().setPerformanceMode(false);
+                    audio.setShowMeters(true);
+                  }}
+                >
                   Ver canales
                 </button>
               ) : undefined
@@ -689,7 +741,7 @@ export function RecorderView() {
           </Banner>
         )}
 
-        <LiveTranscriptPane />
+        {wantsLive ? <LiveTranscriptPane /> : <QuietTranscriptNotice performanceMode={performanceMode} />}
       </div>
     </div>
   );

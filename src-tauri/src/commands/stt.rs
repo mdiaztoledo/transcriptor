@@ -467,6 +467,16 @@ pub fn set_live_mic_muted(
     state.live_pipeline.set_mic_muted(muted)
 }
 
+/// Provisional text on or off during a recording. Every window is told, so the main
+/// one and the floating one stay in step.
+#[tauri::command]
+pub fn set_live_preview(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<LiveSessionStatus, AppError> {
+    use tauri::Emitter;
+    let status = state.live_pipeline.set_live_preview(enabled)?;
+    let _ = app.emit("live:preview", status.live_preview);
+    Ok(status)
+}
+
 #[tauri::command]
 pub fn add_live_quick_bookmark(
     state: State<'_, AppState>,

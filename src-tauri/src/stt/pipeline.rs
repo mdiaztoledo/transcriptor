@@ -61,6 +61,14 @@ pub struct LiveSessionConfig {
     /// Record audio only; transcribe later from the Library.
     #[serde(default)]
     pub record_only: bool,
+    /// Show the provisional text while someone speaks. Off, the model only transcribes
+    /// each finished phrase once (much less work); the saved text is the same.
+    #[serde(default = "default_live_preview")]
+    pub live_preview: bool,
+}
+
+fn default_live_preview() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +124,9 @@ pub struct LiveSessionStatus {
     /// no longer being saved and the user must know at once.
     #[serde(default)]
     pub audio_write_failed: bool,
+    /// Provisional text is being generated while people speak.
+    #[serde(default)]
+    pub live_preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,6 +268,7 @@ struct ActiveLivePipeline {
     paused: Arc<AtomicBool>,
     transcribe_paused: Arc<AtomicBool>,
     mic_muted: Arc<AtomicBool>,
+    live_preview: Arc<AtomicBool>,
     segments: Arc<Mutex<Vec<LiveFinalEvent>>>,
     latency_sum_ms: Arc<AtomicU64>,
     latency_count: Arc<AtomicU64>,
@@ -531,6 +543,21 @@ impl LivePipelineManager {
         Ok(pipeline_to_status(pipeline))
     }
 
+    /// Turns the provisional text on or off during a recording. Off, the jobs already
+    /// queued are dropped too, so the effect is immediate.
+    pub fn set_live_preview(&self, on: bool) -> Result<LiveSessionStatus, AppError> {
+        let guard = self.active.lock().map_err(|_| {
+            AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
+        })?;
+        let Some(pipeline) = guard.as_ref() else {
+            return Err(AppError::Stt(
+                "No hay ninguna transcripción en vivo activa en este momento.".to_string(),
+            ));
+        };
+        pipeline.live_preview.store(on && pipeline.engine_id != "solo-audio", Ordering::Release);
+        Ok(pipeline_to_status(pipeline))
+    }
+
     pub fn toggle_mic_muted(&self) -> Result<LiveSessionStatus, AppError> {
         let guard = self.active.lock().map_err(|_| {
             AppError::Stt("No se pudo acceder al estado del pipeline en vivo.".to_string())
@@ -709,6 +736,7 @@ fn empty_live_status() -> LiveSessionStatus {
         avg_latency_ms: 0,
         backlog_ms: 0,
         audio_write_failed: false,
+        live_preview: false,
     }
 }
 
@@ -745,6 +773,7 @@ fn pipeline_to_status(p: &ActiveLivePipeline) -> LiveSessionStatus {
         avg_latency_ms,
         backlog_ms: p.backlog_ms.load(Ordering::Acquire),
         audio_write_failed: p.audio_write_failed.load(Ordering::Acquire),
+        live_preview: p.live_preview.load(Ordering::Acquire),
     }
 }
 
@@ -796,6 +825,8 @@ fn spawn_pipeline_threads(
     let paused = Arc::new(AtomicBool::new(false));
     let transcribe_paused = Arc::new(AtomicBool::new(false));
     let mic_muted = Arc::new(AtomicBool::new(false));
+    let live_preview = Arc::new(AtomicBool::new(config.live_preview && !config.record_only));
+    let vad_live_preview = Arc::clone(&live_preview);
     let segments = Arc::new(Mutex::new(Vec::new()));
     let latency_sum_ms = Arc::new(AtomicU64::new(0));
     let latency_count = Arc::new(AtomicU64::new(0));
@@ -873,6 +904,7 @@ fn spawn_pipeline_threads(
                 vad_latest_mic,
                 vad_latest_lb,
                 vad_backlog,
+                vad_live_preview,
             );
         }) {
         Ok(handle) => handle,
@@ -893,6 +925,7 @@ fn spawn_pipeline_threads(
     let stt_backlog = Arc::clone(&backlog_ms);
     let stt_session_id = session_id.clone();
     let stt_transcribe_paused = Arc::clone(&transcribe_paused);
+    let stt_live_preview = Arc::clone(&live_preview);
     let labels = SpeakerLabels::for_capture(&config.capture);
     let stt_db = db.clone();
     let options = TranscribeOptions {
@@ -924,6 +957,7 @@ fn spawn_pipeline_threads(
                 stt_latest_lb,
                 stt_backlog,
                 stt_transcribe_paused,
+                stt_live_preview,
                 stt_session_id,
                 stt_db,
                 labels,
@@ -978,6 +1012,7 @@ fn spawn_pipeline_threads(
         paused,
         transcribe_paused,
         mic_muted,
+        live_preview,
         segments,
         latency_sum_ms,
         latency_count,
@@ -1007,6 +1042,8 @@ struct ChannelSegmenter {
     speech_frames: usize,
     last_partial_emit: Instant,
     partial_interval: Duration,
+    /// Provisional text wanted: without it no preview job is ever queued.
+    preview: bool,
     min_silence_frames: usize,
     min_speech_frames: usize,
     max_segment_frames: usize,
@@ -1045,6 +1082,7 @@ impl ChannelSegmenter {
             speech_frames: 0,
             last_partial_emit: Instant::now(),
             partial_interval: Duration::from_millis(partial_interval_ms),
+            preview: true,
             min_silence_frames,
             min_speech_frames,
             max_segment_frames,
@@ -1106,7 +1144,8 @@ impl ChannelSegmenter {
 
                 if reached_silence || reached_max {
                     self.emit_final(job_tx, backlog_ms);
-                } else if self.last_partial_emit.elapsed() >= self.partial_interval
+                } else if self.preview
+                    && self.last_partial_emit.elapsed() >= self.partial_interval
                     && self.active_samples.len() >= 8_000
                 {
                     // Only the tail of a long utterance is re-transcribed for the preview,
@@ -1243,6 +1282,7 @@ fn run_vad_segmenter_thread(
     latest_mic_utt: Arc<AtomicU64>,
     latest_lb_utt: Arc<AtomicU64>,
     backlog_ms: Arc<AtomicU64>,
+    live_preview: Arc<AtomicBool>,
 ) {
     let next_utt_id = AtomicU64::new(0);
     let mut mic_seg = ChannelSegmenter::new(AudioChannel::Mic, mic_vad, &vad_config, partial_interval_ms);
@@ -1350,6 +1390,7 @@ fn run_vad_segmenter_thread(
                     // Recording continues; the timeline just moves forward untranscribed.
                     seg.advance_silence(chunk_len as usize, &next_utt_id, latest, &job_tx, &backlog_ms);
                 } else {
+                    seg.preview = live_preview.load(Ordering::Acquire);
                     seg.push_samples(&chunk.samples_16k, &next_utt_id, latest, &job_tx, &backlog_ms);
                 }
             }
@@ -1553,6 +1594,7 @@ fn run_stt_inference_thread(
     latest_lb_utt: Arc<AtomicU64>,
     backlog_ms: Arc<AtomicU64>,
     transcribe_paused: Arc<AtomicBool>,
+    live_preview: Arc<AtomicBool>,
     session_id: Option<String>,
     db: Option<Arc<Mutex<Database>>>,
     labels: SpeakerLabels,
@@ -1599,7 +1641,8 @@ fn run_stt_inference_thread(
             // was said while transcription was on. Silence after the stop is recorded as
             // a gap by the segmenter thread.
         } else {
-            if transcribe_paused.load(Ordering::Acquire) {
+            // Previews already queued are dropped once the live text is turned off.
+            if transcribe_paused.load(Ordering::Acquire) || !live_preview.load(Ordering::Acquire) {
                 continue;
             }
             let latest_for_channel = match job.channel {
@@ -1878,6 +1921,7 @@ mod tests {
             tag_ids: Vec::new(),
             save_audio: true,
             record_only: true,
+            live_preview: false,
         };
         let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
         let sink: EventSink = Arc::new(|_| {});
@@ -1956,7 +2000,7 @@ mod tests {
                 capture: CaptureConfig { mode: crate::audio::CaptureMode::MicOnly, ..CaptureConfig::default() },
                 model_id: String::new(), language: "es".into(), initial_prompt: None, vad: VadConfig::default(),
                 enable_diarization: false, partial_interval_ms: None, session_title: None, folder_id: None, tag_ids: Vec::new(),
-                save_audio: true, record_only: true,
+                save_audio: true, record_only: true, live_preview: false,
             };
             let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
             let pipeline = spawn_pipeline_threads(
@@ -2106,6 +2150,50 @@ mod tests {
 
     #[test]
     fn live_pipeline_separates_mic_and_loopback_with_low_latency() {
+        let (finals, partials) = run_live_fixture(true);
+        assert!(partials > 0, "with the live text on, provisional text is produced");
+        check_live_finals(&finals);
+    }
+
+    /// Without the live text the model works only on finished phrases: no provisional
+    /// text at all, and the saved text is the same.
+    #[test]
+    fn without_live_text_no_preview_is_computed_and_the_text_is_the_same() {
+        let t0 = Instant::now();
+        let (with_preview, with_partials) = run_live_fixture(true);
+        let t_with = t0.elapsed();
+        let t1 = Instant::now();
+        let (without, partials) = run_live_fixture(false);
+        let t_without = t1.elapsed();
+        println!(
+            "con texto en vivo: {} borradores, {} finales, {:?}; sin él: {} borradores, {} finales, {:?}",
+            with_partials,
+            with_preview.len(),
+            t_with,
+            partials,
+            without.len(),
+            t_without
+        );
+        assert_eq!(partials, 0, "no provisional text may be computed");
+        check_live_finals(&without);
+        let words = |v: &[LiveFinalEvent]| v.iter().map(|f| f.text.split_whitespace().count()).sum::<usize>();
+        let (a, b) = (words(&with_preview), words(&without));
+        assert!(b * 10 >= a * 8 && a * 10 >= b * 8, "the final text must not change: {a} vs {b} words");
+    }
+
+    fn check_live_finals(finals: &[LiveFinalEvent]) {
+        let has_yo = finals.iter().any(|f| f.channel == AudioChannel::Mic && f.speaker_label == "Yo");
+        let has_other = finals.iter().any(|f| f.channel == AudioChannel::Loopback && f.speaker_label.is_empty());
+        assert!(has_yo, "expected final segment labeled 'Yo': {finals:?}");
+        assert!(has_other, "expected an unlabelled loopback segment: {finals:?}");
+        for f in finals {
+            assert!(f.latency_ms < 2_000, "inference latency exceeded 2000 ms budget: {} ms for '{}'", f.latency_ms, f.text);
+        }
+    }
+
+    /// Feeds the Spanish fixture through a live pipeline; returns the finals and the
+    /// number of provisional texts produced.
+    fn run_live_fixture(live_preview: bool) -> (Vec<LiveFinalEvent>, usize) {
         let fixture_wav = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("fixtures")
@@ -2167,6 +2255,7 @@ mod tests {
             tag_ids: Vec::new(),
             save_audio: false,
             record_only: false,
+            live_preview,
         };
 
         let mut pipeline = spawn_pipeline_threads(
@@ -2247,26 +2336,7 @@ mod tests {
             })
             .collect();
 
-        let has_yo = finals
-            .iter()
-            .any(|f| f.channel == AudioChannel::Mic && f.speaker_label == "Yo");
-        let has_interlocutores = finals
-            .iter()
-            .any(|f| f.channel == AudioChannel::Loopback && f.speaker_label.is_empty());
-
-        assert!(has_yo, "expected final segment labeled 'Yo': {finals:?}");
-        assert!(
-            has_interlocutores,
-            "expected final segment labeled 'Interlocutores': {finals:?}"
-        );
-
-        for f in &finals {
-            assert!(
-                f.latency_ms < 2_000,
-                "inference latency exceeded 2000 ms budget: {} ms for '{}'",
-                f.latency_ms,
-                f.text
-            );
-        }
+        let partials = captured.iter().filter(|e| matches!(e, PipelineEvent::Partial(_))).count();
+        (finals, partials)
     }
 }

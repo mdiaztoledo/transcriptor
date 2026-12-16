@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { uiStorage } from "../lib/persist";
 import { newJobId, useJobsStore } from "./useJobsStore";
+import { usePerformanceStore, wantsLiveText } from "./usePerformanceStore";
 import {
   addLiveQuickBookmark,
   cancelJob,
@@ -174,6 +175,13 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       refreshStatus: async () => {
         try {
           const status = await getLiveStatus();
+          // The clock moves every time: it is drawn by its own ticker, so a change in
+          // elapsed time alone is not worth redrawing every screen that reads `status`.
+          const prev = get().status;
+          const same = (Object.keys(status) as (keyof LiveSessionStatus)[]).every(
+            (k) => k === "elapsedMs" || status[k] === prev[k]
+          );
+          if (same && Math.abs(status.elapsedMs - prev.elapsedMs) < 4_000) return;
           set({ status });
         } catch {
           // Ignore transient status errors.
@@ -217,11 +225,9 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
             return { partials: nextPartials };
           }
           const nextSegments = [...state.segments, ev];
-          return {
-            partials: nextPartials,
-            segments: nextSegments,
-            status: { ...state.status, segmentsCount: nextSegments.length },
-          };
+          // `status` is left alone: replacing it on every phrase would redraw every
+          // screen that reads it (the count comes with the next status refresh).
+          return { partials: nextPartials, segments: nextSegments };
         }),
 
       startLive: async (capture) => {
@@ -250,6 +256,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
             tagIds: state.tagIds,
             saveAudio: state.recordOnly || state.saveAudio,
             recordOnly: state.recordOnly,
+            livePreview: wantsLiveText(usePerformanceStore.getState()),
           });
           set({ status, toggling: false });
         } catch (err) {

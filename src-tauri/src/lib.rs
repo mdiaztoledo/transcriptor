@@ -59,7 +59,7 @@ use crate::commands::settings::{
     show_main_window, toggle_overlay_window,
 };
 use crate::commands::stt::{
-    add_live_quick_bookmark, get_live_segments, get_live_status, import_and_transcribe_media,
+    add_live_quick_bookmark, set_live_preview, get_live_segments, get_live_status, import_and_transcribe_media,
     retranscribe_session,
     set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, forecast_imports, forecast_retranscribe, cancel_job, transcribe_pending_gaps, forecast_gaps, start_live_transcription, stop_live_transcription,
 };
@@ -346,6 +346,7 @@ pub fn run() {
             apply_transcript_merge,
             set_live_mic_muted,
             add_live_quick_bookmark,
+            set_live_preview,
             get_live_status,
             get_live_segments,
             import_and_transcribe_media,

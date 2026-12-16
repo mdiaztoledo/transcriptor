@@ -7,6 +7,8 @@ import {
   onAppShortcut,
   onAudioDeviceEvent,
   onAudioEcho,
+  onLivePreview,
+  setLivePreview,
   onAudioSilence,
   onJobProgress,
   onModelDownloadProgress,
@@ -17,6 +19,7 @@ import {
 import { useAiStore } from "../stores/useAiStore";
 import { useAudioStore } from "../stores/useAudioStore";
 import { useJobsStore } from "../stores/useJobsStore";
+import { usePerformanceStore, wantsLiveText } from "../stores/usePerformanceStore";
 import { useLiveTranscriptStore } from "../stores/useLiveTranscriptStore";
 import { useModelsStore } from "../stores/useModelsStore";
 import { useRagStore } from "../stores/useRagStore";
@@ -64,7 +67,24 @@ export function useNativeEventBridge() {
 
     void live.syncLiveState();
 
-    return subscribeAll([
+    // Performance mode or the live text switch changed: a recording in progress stops
+    // (or resumes) computing provisional text at once.
+    let lastWanted = wantsLiveText(usePerformanceStore.getState());
+    const unsubPerf = usePerformanceStore.subscribe((s) => {
+      const wanted = wantsLiveText(s);
+      if (wanted === lastWanted) return;
+      lastWanted = wanted;
+      const st = useLiveTranscriptStore.getState();
+      if (wanted === false) useLiveTranscriptStore.setState({ partials: {} });
+      if (st.status.active) void setLivePreview(wanted).catch(() => {});
+    });
+    // Other windows (the floating one) write the same preferences in localStorage.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "transcriptor.performance") void usePerformanceStore.persist.rehydrate();
+    };
+    window.addEventListener("storage", onStorage);
+
+    const unsubscribe = subscribeAll([
       onTranscriptPartial(live.applyPartial),
       onTranscriptFinal(live.applyFinal),
       onAudioSilence(audio.setSilence),
@@ -85,6 +105,11 @@ export function useNativeEventBridge() {
         ai.handleStreamError(ev);
         rag.handleStreamError(ev);
       }),
+      onLivePreview((on) => {
+        // The floating window switched the live text: follow it here too.
+        const p = usePerformanceStore.getState();
+        if (!p.performanceMode && p.liveText !== on) p.setLiveText(on);
+      }),
       onAppShortcut((ev) => {
         const store = useLiveTranscriptStore.getState();
         if (ev.action === "toggleRecording") {
@@ -99,5 +124,10 @@ export function useNativeEventBridge() {
         }
       }),
     ]);
+    return () => {
+      unsubPerf();
+      window.removeEventListener("storage", onStorage);
+      unsubscribe();
+    };
   }, []);
 }

@@ -21,6 +21,8 @@ export interface LiveSessionConfig {
   tagIds?: string[];
   saveAudio?: boolean;
   recordOnly?: boolean;
+  /** Compute the provisional text while people speak (off: much less work). */
+  livePreview?: boolean;
 }
 
 export interface LivePartialEvent {
@@ -65,6 +67,8 @@ export interface LiveSessionStatus {
   backlogMs: number;
   /** The audio file could not be written (disk full, folder gone): it is not being saved. */
   audioWriteFailed?: boolean;
+  /** Provisional text is being computed while people speak. */
+  livePreview?: boolean;
 }
 
 export interface LiveSessionSummary {

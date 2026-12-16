@@ -146,6 +146,8 @@ export function installMockBackend() {
         return { done: (a.paths as unknown[] | undefined)?.length ?? (a.sessionIds as unknown[] | undefined)?.length ?? 0, failed: 0, bytes: 58_100_000 };
       case "forecast_gaps":
         return { audioMs: 420_000, estimateMs: 61_000, estimateIsLearned: true };
+      case "set_live_preview":
+        return { ...live, livePreview: Boolean(a.enabled) };
       case "set_audio_levels_enabled":
       case "enter_overlay_mode":
       case "enter_main_mode":

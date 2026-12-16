@@ -1,5 +1,22 @@
 # Cambios
 
+## 0.9.1
+
+Rendimiento para equipos justos.
+
+- **Modo rendimiento** (botón en la barra izquierda): oculta los canales de audio y el texto en vivo, tanto en
+  la ventana principal como en la flotante, y el modelo deja de calcular borradores. La grabación y la
+  transcripción guardada son exactamente las mismas; el texto completo queda en la Biblioteca.
+- **Mostrar el texto mientras se habla** (opciones avanzadas de Grabar, y botón en la ventana flotante): si se
+  desactiva, el modelo solo transcribe cada frase terminada, una vez, en lugar de rehacer cada ~1 s la
+  frase en curso. Es lo que más trabajo ahorra en un equipo justo, y se puede cambiar durante la grabación
+  (la principal y la flotante van a la par).
+- **Menos redibujado de la interfaz**: el reloj de la grabación tiene su propio temporizador en lugar de
+  redibujar toda la pantalla dos veces por segundo; las líneas ya transcritas no se redibujan cuando llega
+  texto nuevo; el estado de la grabación solo se actualiza cuando cambia algo; y las consultas periódicas se
+  detienen cuando la ventana está oculta o en la bandeja.
+- El botón de la ventana flotante se llama ahora «Modo flotante» para que quepa en una línea.
+
 ## 0.9.0
 
 Varias transcripciones por sesión, fusión revisada con IA y una ventana flotante completa.

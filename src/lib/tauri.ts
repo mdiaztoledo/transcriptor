@@ -1143,6 +1143,12 @@ export function onRagReindexProgress(
 
 // --- Windows 11 Integration: System Tray, Overlay, Shortcuts & Settings ---
 
+/** Provisional text on/off during a recording (both windows are told: `live:preview`). */
+export const setLivePreview = (enabled: boolean) => invoke<LiveSessionStatus>("set_live_preview", { enabled });
+export function onLivePreview(callback: (on: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>("live:preview", (ev) => callback(ev.payload));
+}
+
 export async function setLiveMicMuted(
   muted: boolean
 ): Promise<LiveSessionStatus> {

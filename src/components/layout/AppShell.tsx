@@ -9,6 +9,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Gauge,
   PictureInPicture2,
   Settings,
   Sun,
@@ -18,6 +19,7 @@ import { formatShortClock } from "../../lib/format";
 import { useNativeEventBridge } from "../../lib/eventBridge";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import { usePerformanceStore } from "../../stores/usePerformanceStore";
 import type { AppSection, ThemePreference } from "../../types";
 
 interface NavItem {
@@ -68,6 +70,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     setTheme,
   } = useAppStore();
   const liveStatus = useLiveTranscriptStore((s) => s.status);
+  const performanceMode = usePerformanceStore((s) => s.performanceMode);
+  const setPerformanceMode = usePerformanceStore((s) => s.setPerformanceMode);
   const refreshLiveStatus = useLiveTranscriptStore((s) => s.refreshStatus);
   const [overlayError, setOverlayError] = useState<string | null>(null);
 
@@ -76,7 +80,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Keep elapsed time / pause state in sync while recording (cheap status call).
   useEffect(() => {
     if (!liveStatus.active) return;
-    const t = setInterval(() => void refreshLiveStatus(), 2000);
+    const t = setInterval(() => {
+      // Nobody is looking (window in the tray or minimised): nothing to refresh.
+      if (!document.hidden) void refreshLiveStatus();
+    }, 2000);
     return () => clearInterval(t);
   }, [liveStatus.active, refreshLiveStatus]);
 
@@ -194,13 +201,32 @@ export function AppShell({ children }: { children: ReactNode }) {
               setOverlayError(null);
               enterOverlayMode().catch((err) => setOverlayError(formatTauriError(err)));
             }}
-            title="Pasar a la ventana flotante: subtítulos y controles siempre visibles; esta ventana se oculta en la bandeja. Vuelves con el botón ⤢ de la flotante o desde el icono de la bandeja."
+            title="Modo flotante: una ventana pequeña siempre visible con los subtítulos y los controles; esta se oculta en la bandeja. Vuelves con el botón ⤢ de la flotante o desde el icono de la bandeja."
             className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
               navCollapsed ? "justify-center" : "px-2.5"
             }`}
           >
             <PictureInPicture2 className="h-4 w-4 shrink-0" />
-            {!navCollapsed && "Pasar a ventana flotante"}
+            {!navCollapsed && <span className="truncate">Modo flotante</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPerformanceMode(!performanceMode)}
+            aria-pressed={performanceMode}
+            title={
+              performanceMode
+                ? "Modo rendimiento activado: sin canales de audio ni texto en vivo (ni en la ventana flotante). La grabación y la transcripción guardada son iguales. Clic para desactivarlo."
+                : "Modo rendimiento: para equipos justos. Oculta los canales de audio y el texto en vivo (también en la ventana flotante) y el modelo deja de calcular borradores. La grabación y la transcripción guardada son iguales."
+            }
+            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] ${
+              performanceMode
+                ? "bg-accent-100 font-medium text-accent-800 dark:bg-accent-950/60 dark:text-accent-200"
+                : "text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100"
+            } ${navCollapsed ? "justify-center" : "px-2.5"}`}
+          >
+            <Gauge className="h-4 w-4 shrink-0" />
+            {!navCollapsed && <span className="truncate">Modo rendimiento</span>}
           </button>
 
           <button

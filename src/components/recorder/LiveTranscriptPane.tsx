@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   BookmarkPlus,
@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { formatClock, formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
-import type { LivePartialEvent } from "../../types";
+import type { LiveFinalEvent, LivePartialEvent } from "../../types";
 import { EmptyState, useStickToBottom } from "../ui/primitives";
 
 export function speakerTone(channel: string): string {
@@ -18,6 +18,23 @@ export function speakerTone(channel: string): string {
     ? "text-accent-700 dark:text-accent-300"
     : "text-peer-700 dark:text-peer-300";
 }
+
+/** A finished line. Memoized: it never changes, so new text does not redraw it. */
+const SegmentLine = memo(function SegmentLine({ seg }: { seg: LiveFinalEvent }) {
+  return (
+    <div className="grid grid-cols-[3.5rem_1fr] gap-x-3">
+      <span className="timestamp pt-0.5 text-right text-zinc-400 dark:text-zinc-500">{formatShortClock(seg.startMs)}</span>
+      <div
+        className={`min-w-0 ${
+          seg.channel === "loopback" && !seg.speakerLabel ? "border-l-2 border-peer-300 pl-2.5 dark:border-peer-700" : ""
+        }`}
+      >
+        {seg.speakerLabel && <p className={`text-xs font-semibold ${speakerTone(seg.channel)}`}>{seg.speakerLabel}</p>}
+        <p className="text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-100">{seg.text}</p>
+      </div>
+    </div>
+  );
+});
 
 export function LiveTranscriptPane() {
   const status = useLiveTranscriptStore((s) => s.status);
@@ -149,26 +166,7 @@ export function LiveTranscriptPane() {
                     </p>
                   </div>
                 ) : (
-                (() => {
-                  const seg = row.seg;
-                  return (
-                <div key={seg.id} className="grid grid-cols-[3.5rem_1fr] gap-x-3">
-                  <span className="timestamp pt-0.5 text-right text-zinc-400 dark:text-zinc-500">
-                    {formatShortClock(seg.startMs)}
-                  </span>
-                  <div
-                    className={`min-w-0 ${
-                      seg.channel === "loopback" && !seg.speakerLabel ? "border-l-2 border-peer-300 pl-2.5 dark:border-peer-700" : ""
-                    }`}
-                  >
-                    {seg.speakerLabel && (
-                      <p className={`text-xs font-semibold ${speakerTone(seg.channel)}`}>{seg.speakerLabel}</p>
-                    )}
-                    <p className="text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-100">{seg.text}</p>
-                  </div>
-                </div>
-                  );
-                })()
+                <SegmentLine key={row.seg.id} seg={row.seg} />
                 )
               )}
 

@@ -1,12 +1,15 @@
+import { emit } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
+import { BookmarkPlus, Captions, CaptionsOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
 import {
   addLiveQuickBookmark,
   enterMainMode,
   formatTauriError,
   hideOverlayWindow,
   onAppShortcut,
+  onLivePreview,
   onOverlayNotice,
+  setLivePreview,
   onTranscriptFinal,
   onTranscriptPartial,
   sendLiveCommand,
@@ -14,6 +17,7 @@ import {
 import { subscribeAll } from "../../lib/eventBridge";
 import { formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import { usePerformanceStore, wantsLiveText } from "../../stores/usePerformanceStore";
 import type { LivePartialEvent } from "../../types";
 import { useStickToBottom } from "../ui/primitives";
 
@@ -33,6 +37,30 @@ export function OverlaySubtitlesView() {
   /** An action sent to the main window and not yet reflected in the status. */
   const [pending, setPending] = useState<"rec" | "stt" | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  // This window cannot write preferences (only the main one does), so it reads them
+  // and follows what either window decides.
+  const performanceMode = usePerformanceStore((s) => s.performanceMode);
+  const showText = usePerformanceStore(wantsLiveText);
+
+  // Preferences changed in the main window (it writes localStorage).
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "transcriptor.performance") void usePerformanceStore.persist.rehydrate();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  // Text events are only listened to while the text is shown: hidden, nothing is
+  // received, stored or drawn.
+  useEffect(() => {
+    if (!showText) {
+      useLiveTranscriptStore.setState({ partials: {} });
+      return;
+    }
+    void syncLiveState();
+    return subscribeAll([onTranscriptPartial(applyPartial), onTranscriptFinal(applyFinal)]);
+  }, [showText, syncLiveState, applyPartial, applyFinal]);
 
   const flash = (msg: string, ms = 2500) => {
     setNotice(msg);
@@ -44,11 +72,15 @@ export function OverlaySubtitlesView() {
     document.documentElement.classList.add("dark");
     document.body.style.background = "#09090b";
     void syncLiveState();
-    const timer = setInterval(() => void refreshStatus(), 1000);
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshStatus();
+    }, 1000);
     const unsubscribe = subscribeAll([
-      onTranscriptPartial(applyPartial),
-      onTranscriptFinal(applyFinal),
       onAppShortcut(() => setTimeout(() => void refreshStatus(), 300)),
+      onLivePreview((on) => {
+        const p = usePerformanceStore.getState();
+        if (!p.performanceMode) usePerformanceStore.setState({ liveText: on });
+      }),
       onOverlayNotice((msg) => {
         setPending(null);
         flash(msg, 6000);
@@ -58,7 +90,7 @@ export function OverlaySubtitlesView() {
       clearInterval(timer);
       unsubscribe();
     };
-  }, [syncLiveState, refreshStatus, applyPartial, applyFinal]);
+  }, [syncLiveState, refreshStatus]);
 
   // When a new session starts, the old lines from the previous one must go.
   useEffect(() => {
@@ -85,6 +117,22 @@ export function OverlaySubtitlesView() {
     [partials]
   );
   const { ref } = useStickToBottom<HTMLDivElement>(`${segments.length}:${partialList.map((p) => p.text.length).join(",")}`);
+
+  /** Live text on/off from here: the main window and the model follow it. */
+  const toggleText = async () => {
+    const next = !showText;
+    usePerformanceStore.setState({ liveText: next });
+    if (status.active) {
+      try {
+        await setLivePreview(next);
+      } catch (err) {
+        flash(formatTauriError(err));
+      }
+    } else {
+      // Not recording: tell the main window, which keeps the preference.
+      void emit("live:preview", next);
+    }
+  };
 
   const bookmark = async () => {
     try {
@@ -151,7 +199,7 @@ export function OverlaySubtitlesView() {
             }
           >
             <FileText className="h-3 w-3" />
-            {status.transcriptionPaused ? "Transcribir" : "Parar texto"}
+            {status.transcriptionPaused ? "Reanudar transcripción" : "Parar transcripción"}
           </button>
         )}
         <span data-tauri-drag-region className="ml-1 flex min-w-0 items-center gap-1.5 truncate text-[11px] font-medium text-zinc-400">
@@ -187,6 +235,17 @@ export function OverlaySubtitlesView() {
               </button>
             </>
           )}
+          {!performanceMode && !(status.active && recordOnly) && (
+            <button
+              type="button"
+              className={`${iconBtn} ${showText ? "" : "text-amber-300"}`}
+              onClick={() => void toggleText()}
+              aria-pressed={showText}
+              title={showText ? "Ocultar el texto en vivo (el equipo trabaja menos; se sigue transcribiendo)" : "Mostrar el texto en vivo"}
+            >
+              {showText ? <Captions className="h-3.5 w-3.5" /> : <CaptionsOff className="h-3.5 w-3.5" />}
+            </button>
+          )}
           <button
             type="button"
             className={iconBtn}
@@ -202,7 +261,13 @@ export function OverlaySubtitlesView() {
       </div>
 
       <div ref={ref} className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-2.5 text-[15px] leading-snug">
-        {recent.length === 0 && partialList.length === 0 ? (
+        {!showText ? (
+          <p className="pt-2 text-center text-xs text-zinc-500">
+            {performanceMode
+              ? "Modo rendimiento: el texto no se muestra; se transcribe igual y queda en la Biblioteca."
+              : "Texto en vivo oculto: se transcribe igual y queda en la Biblioteca."}
+          </p>
+        ) : recent.length === 0 && partialList.length === 0 ? (
           <p className="pt-2 text-center text-xs text-zinc-500">
             {status.active
               ? recordOnly || status.transcriptionPaused
