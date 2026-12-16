@@ -1,5 +1,36 @@
 # Cambios
 
+## 0.9.0
+
+Varias transcripciones por sesión, fusión revisada con IA y una ventana flotante completa.
+
+- **Transcripciones de apoyo**: a una sesión se le pueden añadir otras transcripciones de la misma reunión
+  (Teams en VTT o Word, SRT, TXT, Markdown o texto pegado). Se guardan en la nueva pestaña «Transcripciones»,
+  aparecen en la búsqueda y la IA de la sesión las usa como apoyo para nombres y términos.
+- **Comparar y fusionar**: compara palabra por palabra la transcripción principal con una de apoyo, sin
+  distinguir mayúsculas ni puntuación, agrupando los cambios cercanos y separando lo menor (muletillas,
+  tildes). En cada diferencia eliges la principal, la de apoyo o lo escribes tú. **«Revisar con IA»**
+  propone la versión correcta con su motivo, y tú la aceptas o la cambias. Puede poner además los
+  **nombres de los hablantes** de Teams en una grabación que solo tenía «Hablante 1». Nada cambia hasta
+  «Aplicar», y la versión anterior se guarda siempre para poder volver a ella.
+- **Sesiones sin grabar aquí**: «Nueva» en la Biblioteca crea una sesión para una reunión que no se grabó
+  con la aplicación (nombre, fecha, duración, carpeta y etiquetas), vacía o con su transcripción. Después se le
+  puede **añadir el audio y transcribirlo**, y el texto que ya tenía se conserva como apoyo.
+- **Ventana flotante completa**: grabar, detener, parar y reanudar la transcripción, pausar, silenciar el
+  micro y poner marcadores desde la ventana flotante. «Pasar a ventana flotante» oculta la principal en la
+  bandeja; el botón ⤢ de la flotante, el icono de la bandeja o su menú («Cambiar entre ventana principal y
+  flotante») devuelven a la ventana normal y cierran la flotante.
+- **Canales de audio**: los medidores «Tú» y «Los demás» (el volumen de tu micrófono y el del equipo) se
+  quedaban quietos al grabar; ahora funcionan. Están **ocultos por defecto** y, mientras lo están, no se
+  mide, no se envía y no se dibuja nada. «Ver canales» los muestra. Si no llega sonido por ningún canal en
+  los **primeros 20 s** de una grabación (probable dispositivo equivocado) o durante **2 minutos** después,
+  aparece un aviso. La detección de eco se calcula dos veces por segundo en vez de en cada bloque de audio.
+- **Crear carpetas desde los desplegables**: al configurar la grabación, al importar, en la sesión y en la
+  barra de selección de la Biblioteca se puede buscar o crear una carpeta escribiendo su nombre.
+- **Progreso en todos los procesos**: transcribir los tramos pendientes tiene ahora previsión, barra de
+  progreso y cancelación (lo ya transcrito se conserva). El diálogo de importación permite elegir modelo e
+  idioma.
+
 ## 0.8.0
 
 Importar y transcribir con control, y previsión de tiempo real.

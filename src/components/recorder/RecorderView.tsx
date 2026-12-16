@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppWindow,
+  Activity,
   ChevronDown,
   FileAudio,
   FileText,
@@ -25,8 +26,10 @@ import { useModelsStore } from "../../stores/useModelsStore";
 import type { CaptureMode } from "../../types";
 import { Banner, Field, Segmented, Spinner } from "../ui/primitives";
 import { TagChoice } from "../ui/TagChoice";
-import { ImportDialog } from "./ImportDialog";
+import { FolderChoice } from "../ui/FolderChoice";
+import { ImportDialog, MEDIA_EXTENSIONS } from "./ImportDialog";
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
+import { AudioMeters } from "./AudioMeters";
 
 const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic }[] = [
   { mode: "dual", title: "Reunión", hint: "Tu micrófono + el audio del equipo", icon: Headphones },
@@ -35,34 +38,11 @@ const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic 
   { mode: "micOnly", title: "Micrófono", hint: "Dictado o notas de voz", icon: Mic },
 ];
 
-const MEDIA_EXTENSIONS = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "mp4", "mov", "mkv", "webm", "3gp"];
-
-function levelPct(v: number): number {
-  if (v <= 0.0001) return 0;
-  return Math.min(Math.max(((20 * Math.log10(v) + 60) / 60) * 100, 0), 100);
-}
-
-function Meter({ label, rms, peak, tone, idle }: { label: string; rms: number; peak: number; tone: string; idle: boolean }) {
-  const pct = idle ? 0 : levelPct(rms);
-  const peakPct = idle ? 0 : levelPct(peak);
-  return (
-    <div className="flex min-w-0 flex-1 items-center gap-2">
-      <span className="w-20 shrink-0 truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{label}</span>
-      <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-        <div className={`h-full rounded-full transition-[width] duration-75 ${tone}`} style={{ width: `${pct}%` }} />
-        {peakPct > 1 && (
-          <div className="absolute top-0 bottom-0 w-px bg-zinc-700 dark:bg-zinc-200" style={{ left: `${peakPct}%` }} />
-        )}
-      </div>
-    </div>
-  );
-}
 
 export function RecorderView() {
   const setActiveSection = useAppStore((s) => s.setActiveSection);
   const audio = useAudioStore();
   const { models, loadCatalog } = useModelsStore();
-  const folders = useLibraryStore((s) => s.folders);
   const refreshLibrary = useLibraryStore((s) => s.refreshList);
   const selectInLibrary = useLibraryStore((s) => s.selectSession);
   const live = useLiveTranscriptStore();
@@ -115,7 +95,7 @@ export function RecorderView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sttModels, models.length]);
 
-  const { config, sources, status: captureStatus, levels } = audio;
+  const { config, sources, status: captureStatus } = audio;
   const isLive = live.status.active;
   const locked = isLive || live.toggling || audio.testingWav;
   // While transcription is stopped (audio still recording) model and language can be
@@ -366,19 +346,7 @@ export function RecorderView() {
               </select>
             </Field>
             <Field label="Guardar en">
-              <select
-                className="input"
-                value={live.folderId ?? ""}
-                disabled={locked}
-                onChange={(e) => live.setFolderId(e.target.value || null)}
-              >
-                <option value="">Sin carpeta</option>
-                {folders.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
+              <FolderChoice value={live.folderId} onChange={live.setFolderId} disabled={locked} />
             </Field>
           </div>
 
@@ -591,18 +559,36 @@ export function RecorderView() {
             )}
           </div>
 
-          <div className="flex min-w-[220px] flex-1 flex-col gap-1">
-            {showMic && <Meter label="Tú" rms={levels.micRms} peak={levels.micPeak} tone="bg-accent-500" idle={!monitoring} />}
-            {(showOutput || showProcess) && (
-              <Meter label={showProcess ? "Aplicación" : "Los demás"} rms={levels.loopbackRms} peak={levels.loopbackPeak} tone="bg-peer-500" idle={!monitoring} />
-            )}
-          </div>
+          {audio.showMeters && monitoring ? (
+            <AudioMeters showMic={showMic} showOther={showOutput || showProcess} otherLabel={showProcess ? "Aplicación" : "Los demás"} />
+          ) : (
+            <div className="flex-1 text-[11px] text-zinc-400">
+              {audio.showMeters ? "Los canales se ven al grabar o con «Probar audio»." : ""}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => audio.setShowMeters(!audio.showMeters)}
+            aria-pressed={audio.showMeters}
+            title={
+              audio.showMeters
+                ? "Ocultar los niveles. Ocultos no se mide ni se dibuja nada: no consumen."
+                : "Ver el volumen de cada canal (tu micrófono y el audio del equipo) para comprobar que se oye"
+            }
+          >
+            <Activity className="h-3.5 w-3.5" />
+            {audio.showMeters ? "Ocultar canales" : "Ver canales"}
+          </button>
 
           {!isLive && (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => void (captureStatus.active ? audio.stopCapture() : audio.startCapture())}
+              onClick={() => {
+                if (!captureStatus.active) audio.setShowMeters(true);
+                void (captureStatus.active ? audio.stopCapture() : audio.startCapture());
+              }}
               disabled={audio.togglingCapture || live.toggling || audio.testingWav}
               title="Comprobar los niveles de audio sin transcribir"
             >
@@ -638,7 +624,23 @@ export function RecorderView() {
             completarlo desde la Biblioteca («Transcribir tramos pendientes»).
           </Banner>
         )}
-        {levels.crossEchoDetected && (
+        {isLive && audio.silence && (
+          <Banner
+            tone="warning"
+            action={
+              !audio.showMeters ? (
+                <button type="button" className="btn btn-sm" onClick={() => audio.setShowMeters(true)}>
+                  Ver canales
+                </button>
+              ) : undefined
+            }
+          >
+            {audio.silence.early
+              ? `No llega ningún sonido desde que empezaste (${Math.round(audio.silence.silentMs / 1000)} s). Puede que el micrófono o la salida de audio elegidos no sean los correctos: detén la grabación, revisa los dispositivos a la izquierda y vuelve a empezar.`
+              : `No se oye nada en ningún canal desde hace ${Math.round(audio.silence.silentMs / 60000)} min. Si la reunión sigue, revisa que el micrófono y la salida de audio sean los correctos.`}
+          </Banner>
+        )}
+        {audio.echo && (
           <Banner tone="warning">
             El micrófono está captando el sonido de los altavoces. Usa auriculares para evitar frases duplicadas.
           </Banner>

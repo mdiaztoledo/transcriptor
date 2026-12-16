@@ -90,6 +90,18 @@ pub async fn hide_overlay_window(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Floating window with the controls; the main window goes to the tray.
+#[tauri::command]
+pub async fn enter_overlay_mode(app: AppHandle) -> Result<(), AppError> {
+    desktop::enter_overlay_mode(&app)
+}
+
+/// Main window back in front; the floating window is closed.
+#[tauri::command]
+pub async fn enter_main_mode(app: AppHandle) -> Result<(), AppError> {
+    desktop::enter_main_mode(&app)
+}
+
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) -> Result<(), AppError> {
     desktop::show_main_window(&app)

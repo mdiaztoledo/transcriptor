@@ -282,6 +282,7 @@ fn decode_opus_packets(
 
 /// Transcribes one stretch of an already decoded recording (used to fill the gaps left
 /// when live transcription was stopped). Timestamps are shifted by `offset_ms`.
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe_samples_range(
     samples_16k: Vec<f32>,
     offset_ms: u64,
@@ -289,6 +290,9 @@ pub fn transcribe_samples_range(
     vad_model_path: Option<&Path>,
     options: &TranscribeOptions,
     vad_config: &VadConfig,
+    cancel: Option<&crate::jobs::CancelFlag>,
+    // Called with the milliseconds of this range done so far.
+    mut on_progress: Option<&mut dyn FnMut(u64)>,
 ) -> Result<Vec<ImportedTranscriptSegment>, AppError> {
     if samples_16k.is_empty() {
         return Ok(Vec::new());
@@ -301,6 +305,10 @@ pub fn transcribe_samples_range(
     };
     let mut out = Vec::new();
     for chunk in chunks {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        let chunk_end = chunk.end_ms;
         for seg in engine.transcribe_segment(&chunk.samples, chunk.start_ms + offset_ms, options)? {
             out.push(ImportedTranscriptSegment {
                 start_ms: seg.start_ms,
@@ -308,6 +316,9 @@ pub fn transcribe_samples_range(
                 speaker_label: String::new(),
                 text: seg.text,
             });
+        }
+        if let Some(f) = on_progress.as_deref_mut() {
+            f(chunk_end.min(duration_ms));
         }
     }
     out.sort_by_key(|s| s.start_ms);

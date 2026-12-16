@@ -146,6 +146,8 @@ interface LibraryStoreState {
     vocabularyPrompt?: string | null;
     color?: string | null;
   }) => Promise<void>;
+  /** Creates a folder from a picker and returns it (null if it failed), without a notice. */
+  createFolderQuick: (name: string) => Promise<FolderRecord | null>;
   updateFolderAction: (params: {
     folderId: string;
     name: string;
@@ -450,16 +452,35 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     transcribeGaps: async (params) => {
-      set({ retranscribing: true, retranscribingSessionId: params.sessionId, error: null });
+      const jobId = newJobId();
+      set({ retranscribing: true, retranscribingSessionId: params.sessionId, retranscribingJobId: jobId, error: null });
       try {
-        const r = await transcribePendingGaps(params);
+        const r = await transcribePendingGaps({ ...params, jobId });
         if (get().selectedSessionId === params.sessionId) await get().refreshActiveDetail();
         await get().refreshList();
-        set({ retranscribing: false, retranscribingSessionId: null, notice: `Tramos completados: ${r.segmentsAdded} fragmentos nuevos.` });
-        return true;
+        const cancelled = useJobsStore.getState().jobs[jobId]?.phase === "cancelled";
+        set({
+          retranscribing: false,
+          retranscribingSessionId: null,
+          retranscribingJobId: null,
+          notice: cancelled
+            ? `Cancelado: ${r.gapsDone} tramos hechos (${r.segmentsAdded} fragmentos), ${r.gapsLeft} siguen pendientes.`
+            : `Tramos completados: ${r.segmentsAdded} fragmentos nuevos.`,
+        });
+        return !cancelled;
       } catch (err) {
-        set({ retranscribing: false, retranscribingSessionId: null, error: formatTauriError(err) });
+        const cancelled = useJobsStore.getState().jobs[jobId]?.phase === "cancelled";
+        if (get().selectedSessionId === params.sessionId) await get().refreshActiveDetail();
+        set({
+          retranscribing: false,
+          retranscribingSessionId: null,
+          retranscribingJobId: null,
+          error: cancelled ? null : formatTauriError(err),
+          notice: cancelled ? "Cancelado: los tramos siguen pendientes." : get().notice,
+        });
         return false;
+      } finally {
+        useJobsStore.getState().forget(jobId);
       }
     },
 
@@ -588,6 +609,22 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
         () => createFolder({ name, vocabularyPrompt, color }),
         `Carpeta «${name.trim()}» creada.`
       );
+    },
+
+    createFolderQuick: async (name) => {
+      const clean = name.trim();
+      if (!clean) return null;
+      const existing = get().folders.find((f) => f.name.toLowerCase() === clean.toLowerCase());
+      if (existing) return existing;
+      set({ error: null });
+      try {
+        const folder = await createFolder({ name: clean });
+        set({ folders: await listFolders() });
+        return folder;
+      } catch (err) {
+        set({ error: formatTauriError(err) });
+        return null;
+      }
     },
 
     updateFolderAction: async (params) => {

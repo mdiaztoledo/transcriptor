@@ -13,7 +13,7 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import { formatTauriError, toggleOverlayWindow } from "../../lib/tauri";
+import { enterOverlayMode, formatTauriError } from "../../lib/tauri";
 import { formatShortClock } from "../../lib/format";
 import { useNativeEventBridge } from "../../lib/eventBridge";
 import { useAppStore } from "../../stores/useAppStore";
@@ -192,15 +192,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             type="button"
             onClick={() => {
               setOverlayError(null);
-              toggleOverlayWindow().catch((err) => setOverlayError(formatTauriError(err)));
+              enterOverlayMode().catch((err) => setOverlayError(formatTauriError(err)));
             }}
-            title="Subtítulos flotantes siempre visibles sobre otras ventanas"
+            title="Pasar a la ventana flotante: subtítulos y controles siempre visibles; esta ventana se oculta en la bandeja. Vuelves con el botón ⤢ de la flotante o desde el icono de la bandeja."
             className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
               navCollapsed ? "justify-center" : "px-2.5"
             }`}
           >
             <PictureInPicture2 className="h-4 w-4 shrink-0" />
-            {!navCollapsed && "Subtítulos flotantes"}
+            {!navCollapsed && "Pasar a ventana flotante"}
           </button>
 
           <button

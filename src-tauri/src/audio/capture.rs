@@ -23,7 +23,20 @@ use crate::error::AppError;
 const RAW_CHANNEL_CAPACITY: usize = 1_024;
 const NOTICE_CHANNEL_CAPACITY: usize = 32;
 const HOTSWAP_CHANNEL_CAPACITY: usize = 64;
-const LEVELS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
+/// Ten updates a second are smooth enough for a level bar.
+const LEVELS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+/// The echo check is a cross-correlation: twice a second is plenty for a warning.
+const ECHO_EVAL_INTERVAL: Duration = Duration::from_millis(500);
+/// Below this peak a channel counts as silent (about -54 dBFS: a live microphone's own
+/// noise is above it, a wrong or disconnected device gives zeros).
+const ACTIVITY_PEAK: f32 = 0.002;
+/// No audio at all on any channel for this long at the start of a recording: most likely
+/// the wrong devices were chosen, so it is said early, while it is cheap to fix.
+pub const EARLY_SILENCE: Duration = Duration::from_secs(20);
+/// Later on, meetings have pauses; only a long, complete silence is worth a warning.
+pub const LATE_SILENCE: Duration = Duration::from_secs(120);
+/// The start window in which the early threshold applies.
+const EARLY_WINDOW: Duration = Duration::from_secs(90);
 
 struct WavStats {
     mic_samples: usize,
@@ -72,6 +85,10 @@ struct ActiveSession {
 /// Manages WASAPI capture threads, resampling, hot-swap recovery, and test WAV recording.
 pub struct AudioManager {
     session: Mutex<Option<ActiveSession>>,
+    /// The level bars are on screen. While off, levels are not computed nor sent.
+    levels_on: Arc<AtomicBool>,
+    /// Used for events of captures started without a handle (the live pipeline).
+    app: Mutex<Option<AppHandle>>,
 }
 
 impl Default for AudioManager {
@@ -84,7 +101,24 @@ impl AudioManager {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            levels_on: Arc::new(AtomicBool::new(false)),
+            app: Mutex::new(None),
         }
+    }
+
+    pub fn set_app_handle(&self, app: AppHandle) {
+        if let Ok(mut g) = self.app.lock() {
+            *g = Some(app);
+        }
+    }
+
+    /// Turns the level bars on or off; takes effect within one block of audio.
+    pub fn set_levels_enabled(&self, on: bool) {
+        self.levels_on.store(on, Ordering::Release);
+    }
+
+    fn app_or_default(&self, app: Option<AppHandle>) -> Option<AppHandle> {
+        app.or_else(|| self.app.lock().ok().and_then(|g| g.clone()))
     }
 
     pub fn start_monitoring(
@@ -102,7 +136,8 @@ impl AudioManager {
         pcm_tx: Option<Sender<ResampledAudioChunk>>,
     ) -> Result<AudioCaptureStatus, AppError> {
         self.stop()?;
-        let session = spawn_capture_session(config, app, None, pcm_tx)?;
+        let app = self.app_or_default(app);
+        let session = spawn_capture_session(config, app, None, pcm_tx, Arc::clone(&self.levels_on))?;
         let status = session_to_status(&session);
 
         let mut guard = self.session.lock().map_err(|_| {
@@ -225,7 +260,8 @@ impl AudioManager {
             stats: Arc::clone(&stats),
         };
 
-        let mut session = spawn_capture_session(config, app, Some(sinks), None)?;
+        // The test exists to look at the levels, so they are always on for it.
+        let mut session = spawn_capture_session(config, app, Some(sinks), None, Arc::new(AtomicBool::new(true)))?;
         {
             let mut guard = self.session.lock().map_err(|_| {
                 AppError::Audio("No se pudo almacenar la sesión de prueba WAV.".to_string())
@@ -295,6 +331,7 @@ fn spawn_capture_session(
     app: Option<AppHandle>,
     wav_sinks: Option<WavSinks>,
     pcm_tx: Option<Sender<ResampledAudioChunk>>,
+    levels_on: Arc<AtomicBool>,
 ) -> Result<ActiveSession, AppError> {
     let (need_mic, need_loopback) = channels_for_config(&config);
     if config.mode == CaptureMode::ProcessLoopback && config.target_pid.unwrap_or(0) == 0 {
@@ -449,6 +486,7 @@ fn spawn_capture_session(
                 app,
                 wav_sinks,
                 pcm_tx,
+                levels_on,
             );
         })
         .map_err(|err| {
@@ -1029,7 +1067,12 @@ fn run_prep_thread(
     app: Option<AppHandle>,
     mut wav_sinks: Option<WavSinks>,
     pcm_tx: Option<Sender<ResampledAudioChunk>>,
+    levels_on: Arc<AtomicBool>,
 ) {
+    let (need_mic, need_loopback) = channels_for_config(&config);
+    let mut silence = SilenceWatch::new(need_mic, need_loopback, Instant::now());
+    let mut last_echo_eval = Instant::now();
+    let mut echo_now = false;
     let mut mic_resampler: Option<AudioResampler> = None;
     let mut loopback_resampler: Option<AudioResampler> = None;
     let mut echo_detector = CrossEchoDetector::default();
@@ -1125,21 +1168,42 @@ fn run_prep_thread(
                     continue;
                 }
 
-                let (rms, peak) = compute_rms_and_peak(&resampled);
-                match chunk.channel {
-                    AudioChannel::Mic => {
-                        mic_rms = rms;
-                        mic_peak = mic_peak.max(peak);
+                // Levels only while someone looks at them; the peak alone (one cheap pass)
+                // is enough for the silence watch and the WAV test.
+                let showing = levels_on.load(Ordering::Acquire);
+                let peak = if showing {
+                    let (rms, peak) = compute_rms_and_peak(&resampled);
+                    match chunk.channel {
+                        AudioChannel::Mic => {
+                            mic_rms = rms;
+                            mic_peak = mic_peak.max(peak);
+                        }
+                        AudioChannel::Loopback => {
+                            loopback_rms = rms;
+                            loopback_peak = loopback_peak.max(peak);
+                        }
                     }
-                    AudioChannel::Loopback => {
-                        loopback_rms = rms;
-                        loopback_peak = loopback_peak.max(peak);
+                    peak
+                } else {
+                    compute_peak(&resampled)
+                };
+                silence.heard(chunk.channel, peak, Instant::now());
+
+                // Only dual capture can echo; the correlation runs at most twice a second.
+                if need_mic && need_loopback {
+                    echo_detector.push_block(chunk.channel, &resampled);
+                    if last_echo_eval.elapsed() >= ECHO_EVAL_INTERVAL {
+                        last_echo_eval = Instant::now();
+                        let echo = echo_detector.evaluate_now();
+                        cross_echo_flag.store(echo, Ordering::Release);
+                        if echo != echo_now {
+                            echo_now = echo;
+                            if let Some(app_handle) = app.as_ref() {
+                                let _ = app_handle.emit("audio:echo", echo);
+                            }
+                        }
                     }
                 }
-
-                echo_detector.push_block(chunk.channel, &resampled);
-                let echo = echo_detector.is_echo_detected();
-                cross_echo_flag.store(echo, Ordering::Release);
 
                 if let Some(sinks) = wav_sinks.as_mut() {
                     write_wav_samples(sinks, chunk.channel, &resampled, peak);
@@ -1171,7 +1235,13 @@ fn run_prep_thread(
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
 
-        if last_levels_emit.elapsed() >= LEVELS_EMIT_INTERVAL {
+        if let Some(change) = silence.check(Instant::now()) {
+            if let Some(app_handle) = app.as_ref() {
+                let _ = app_handle.emit("audio:silence", change);
+            }
+        }
+
+        if levels_on.load(Ordering::Acquire) && last_levels_emit.elapsed() >= LEVELS_EMIT_INTERVAL {
             if let Some(app_handle) = app.as_ref() {
                 let _ = app_handle.emit(
                     "audio:levels",
@@ -1217,6 +1287,12 @@ fn run_prep_thread(
     }
 
     if let Some(app_handle) = app.as_ref() {
+        if silence.reported {
+            let _ = app_handle.emit("audio:silence", SilenceEvent { silent: false, silent_ms: 0, early: false });
+        }
+        if echo_now {
+            let _ = app_handle.emit("audio:echo", false);
+        }
         let _ = app_handle.emit(
             "audio:levels",
             AudioLevelsEvent {
@@ -1259,6 +1335,74 @@ fn write_wav_samples(sinks: &mut WavSinks, channel: AudioChannel, samples: &[f32
                 }
             }
         }
+    }
+}
+
+fn compute_peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0_f32, |m, s| m.max(s.abs())).clamp(0.0, 1.0)
+}
+
+/// Sent when a recording goes completely silent on every channel, and again when
+/// sound comes back.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SilenceEvent {
+    pub silent: bool,
+    pub silent_ms: u64,
+    /// True in the first minute and a half: likely the wrong devices.
+    pub early: bool,
+}
+
+/// Watches whether any channel carries sound. Costs one comparison per block and
+/// emits only when the state changes.
+pub struct SilenceWatch {
+    channels: Vec<AudioChannel>,
+    started: Instant,
+    last_sound: Instant,
+    pub reported: bool,
+    last_check: Instant,
+}
+
+impl SilenceWatch {
+    pub fn new(mic: bool, loopback: bool, now: Instant) -> Self {
+        let mut channels = Vec::new();
+        if mic {
+            channels.push(AudioChannel::Mic);
+        }
+        if loopback {
+            channels.push(AudioChannel::Loopback);
+        }
+        Self { channels, started: now, last_sound: now, reported: false, last_check: now }
+    }
+
+    pub fn heard(&mut self, channel: AudioChannel, peak: f32, now: Instant) {
+        if peak >= ACTIVITY_PEAK && self.channels.contains(&channel) {
+            self.last_sound = now;
+        }
+    }
+
+    /// Checked about once a second; returns an event only on a change.
+    pub fn check(&mut self, now: Instant) -> Option<SilenceEvent> {
+        if now.saturating_duration_since(self.last_check) < Duration::from_secs(1) || self.channels.is_empty() {
+            return None;
+        }
+        self.last_check = now;
+        let quiet = now.saturating_duration_since(self.last_sound);
+        // Nothing heard since the start: the early limit keeps applying (it would be
+        // wrong to clear the warning at 90 s just because the window ended).
+        let never_heard = self.last_sound == self.started;
+        let early = never_heard && now.saturating_duration_since(self.started) <= EARLY_WINDOW;
+        let limit = if never_heard { EARLY_SILENCE } else { LATE_SILENCE };
+        let silent = quiet >= limit;
+        if silent == self.reported {
+            return None;
+        }
+        self.reported = silent;
+        Some(SilenceEvent {
+            silent,
+            silent_ms: u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX),
+            early,
+        })
     }
 }
 
@@ -1395,14 +1539,15 @@ impl CrossEchoDetector {
             target.push_back(s);
         }
 
-        if self.mic_window.len() >= 640 && self.loopback_window.len() >= 640 {
-            self.detected = self.evaluate();
-        } else {
-            self.detected = false;
-        }
     }
 
     pub fn is_echo_detected(&self) -> bool {
+        self.detected
+    }
+
+    /// Evaluates the windows now (the caller decides how often).
+    pub fn evaluate_now(&mut self) -> bool {
+        self.detected = self.mic_window.len() >= 640 && self.loopback_window.len() >= 640 && self.evaluate();
         self.detected
     }
 
@@ -1483,7 +1628,7 @@ mod tests {
 
         detector.push_block(AudioChannel::Loopback, &loopback);
         detector.push_block(AudioChannel::Mic, &mic_echo);
-        assert!(detector.is_echo_detected(), "correlated echo must trigger");
+        assert!(detector.evaluate_now(), "correlated echo must trigger");
 
         // Independent frequency (730 Hz) on mic must not trigger false echo.
         let mut detector_clean = CrossEchoDetector::default();
@@ -1493,9 +1638,42 @@ mod tests {
         detector_clean.push_block(AudioChannel::Loopback, &loopback);
         detector_clean.push_block(AudioChannel::Mic, &mic_independent);
         assert!(
-            !detector_clean.is_echo_detected(),
+            !detector_clean.evaluate_now(),
             "independent signals must not trigger echo"
         );
+    }
+
+    #[test]
+    fn silence_is_reported_early_at_the_start_and_late_afterwards() {
+        let t0 = Instant::now();
+        let mut w = SilenceWatch::new(true, true, t0);
+        // Nothing heard since the start: warned after 20 s, not before.
+        assert_eq!(w.check(t0 + Duration::from_secs(10)), None);
+        let ev = w.check(t0 + Duration::from_secs(21)).expect("early warning");
+        assert!(ev.silent && ev.early);
+        // Repeated checks do not repeat the event.
+        assert_eq!(w.check(t0 + Duration::from_secs(25)), None);
+        // Sound comes back on one channel: the warning is cleared.
+        w.heard(AudioChannel::Loopback, 0.1, t0 + Duration::from_secs(26));
+        let ev = w.check(t0 + Duration::from_secs(27)).expect("cleared");
+        assert!(!ev.silent);
+        // Never heard anything: the warning stays after the early window too.
+        let mut w2 = SilenceWatch::new(true, false, t0);
+        assert!(w2.check(t0 + Duration::from_secs(21)).is_some_and(|e| e.silent));
+        assert_eq!(w2.check(t0 + Duration::from_secs(95)), None, "no flicker at 90 s");
+        // Once sound was heard, a pause of a minute is normal; two minutes is not.
+        assert_eq!(w.check(t0 + Duration::from_secs(90)), None);
+        let ev = w.check(t0 + Duration::from_secs(147)).expect("late warning");
+        assert!(ev.silent && !ev.early);
+    }
+
+    #[test]
+    fn noise_on_an_unused_channel_does_not_count_as_sound() {
+        let t0 = Instant::now();
+        let mut w = SilenceWatch::new(true, false, t0);
+        w.heard(AudioChannel::Loopback, 0.5, t0 + Duration::from_secs(5));
+        w.heard(AudioChannel::Mic, 0.0005, t0 + Duration::from_secs(6));
+        assert!(w.check(t0 + Duration::from_secs(21)).is_some_and(|e| e.silent));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 import { useEffect } from "react";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { emit, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   onAiStreamDelta,
   onAiStreamDone,
   onAiStreamError,
   onAppShortcut,
   onAudioDeviceEvent,
-  onAudioLevels,
+  onAudioEcho,
+  onAudioSilence,
   onJobProgress,
   onModelDownloadProgress,
   onRagReindexProgress,
@@ -43,6 +44,12 @@ export function subscribeAll(subscriptions: Promise<UnlistenFn>[]): () => void {
   };
 }
 
+/** Tells the floating window why an action asked from it failed (it cannot see the error). */
+function reportToOverlay() {
+  const err = useLiveTranscriptStore.getState().error;
+  if (err) void emit("overlay:notice", err).catch(() => {});
+}
+
 /**
  * App-wide bridge between native events and the stores. Mounted once in the
  * shell so events keep flowing while the user navigates between views.
@@ -60,7 +67,8 @@ export function useNativeEventBridge() {
     return subscribeAll([
       onTranscriptPartial(live.applyPartial),
       onTranscriptFinal(live.applyFinal),
-      onAudioLevels(audio.setLevels),
+      onAudioSilence(audio.setSilence),
+      onAudioEcho(audio.setEcho),
       onJobProgress(useJobsStore.getState().apply),
       onAudioDeviceEvent(audio.setLastDeviceEvent),
       onModelDownloadProgress(models.applyProgress),
@@ -80,8 +88,12 @@ export function useNativeEventBridge() {
       onAppShortcut((ev) => {
         const store = useLiveTranscriptStore.getState();
         if (ev.action === "toggleRecording") {
-          if (store.status.active) void store.stopLive();
-          else void store.startLive(useAudioStore.getState().config);
+          const run = store.status.active ? store.stopLive() : store.startLive(useAudioStore.getState().config);
+          void run.then(() => reportToOverlay());
+        } else if (ev.action === "toggleTranscription") {
+          if (store.status.active && store.status.engineId !== "solo-audio") {
+            void store.toggleTranscription().then(() => reportToOverlay());
+          }
         } else {
           void store.syncLiveState();
         }

@@ -17,7 +17,9 @@ import {
   Download,
   Edit3,
   FileAudio,
+  FilePlus2,
   FileText,
+  GitCompare,
   Merge,
   Scissors,
   Star,
@@ -33,7 +35,13 @@ import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import { useJobsStore } from "../../stores/useJobsStore";
 import { JobProgressBar } from "../ui/JobProgressBar";
-import { forecastRetranscribe, type RetranscribeForecast } from "../../lib/tauri";
+import { FolderChoice } from "../ui/FolderChoice";
+import { listSessionTranscripts } from "../../lib/tauri";
+import { open } from "@tauri-apps/plugin-dialog";
+import { ImportDialog, MEDIA_EXTENSIONS } from "../recorder/ImportDialog";
+import { AddTranscriptDialog } from "./AddTranscriptDialog";
+import { TranscriptsPanel } from "./TranscriptsPanel";
+import { forecastGaps, forecastRetranscribe, type RetranscribeForecast } from "../../lib/tauri";
 import type { ExportFormat, ExportOptions, NoteRecord, SegmentRecord, SessionSummaryRecord, TagRecord } from "../../types";
 import { AudioPlayerBar } from "../transcript/AudioPlayerBar";
 import { SessionAudioPanel } from "./SessionAudioPanel";
@@ -178,12 +186,12 @@ function RetranscribeDialog({
   }, [sttModels, modelId]);
   // How long it should take with the chosen model, from its real speed on this PC.
   useEffect(() => {
-    if (!modelId || gapsOnly) {
+    if (!modelId) {
       setForecast(null);
       return;
     }
     let alive = true;
-    forecastRetranscribe(session.id, modelId)
+    (gapsOnly ? forecastGaps(session.id, modelId) : forecastRetranscribe(session.id, modelId))
       .then((f) => alive && setForecast(f))
       .catch(() => alive && setForecast(null));
     return () => {
@@ -247,18 +255,18 @@ function RetranscribeDialog({
           Distinguir hablantes {!diarizationReady && "(descarga los modelos de diarización en Modelos)"}
         </label>
       )}
-      {!gapsOnly && !retranscribing && forecast?.estimateMs != null && (
+      {!retranscribing && forecast?.estimateMs != null && (
         <p className="text-xs text-zinc-600 dark:text-zinc-300">
-          Audio {forecast.audioMs != null ? formatDuration(forecast.audioMs) : "?"} · tiempo estimado{" "}
+          {gapsOnly ? "Tramos pendientes" : "Audio"} {forecast.audioMs != null ? formatDuration(forecast.audioMs) : "?"} · tiempo estimado{" "}
           <strong>≈ {formatDuration(forecast.estimateMs)}</strong>{" "}
           <span className="text-zinc-500">
             {forecast.estimateIsLearned ? "(velocidad real de este PC con este modelo)" : "(estimación; se afinará con el uso)"}
           </span>
         </p>
       )}
-      {retranscribing && !gapsOnly && <JobProgressBar job={job} />}
+      {retranscribing && <JobProgressBar job={job} />}
       <div className="flex justify-end gap-2">
-        {retranscribing && !gapsOnly && (
+        {retranscribing && (
           <button type="button" className="btn" onClick={() => void cancelRetranscribe()}>
             Cancelar
           </button>
@@ -373,9 +381,13 @@ function TagPicker({
 function MoreMenu({
   session,
   onRetranscribe,
+  onAddAudio,
+  onAddTranscript,
 }: {
   session: SessionSummaryRecord;
   onRetranscribe: () => void;
+  onAddAudio: () => void;
+  onAddTranscript: () => void;
 }) {
   const { revealAudio, batch, finalizeStuck } = useLibraryStore();
   const [open, setOpen] = useState(false);
@@ -415,6 +427,15 @@ function MoreMenu({
             close();
             onRetranscribe();
           }, { disabled: !hasAudio, hint: hasAudio ? "Con otro modelo u otras opciones" : "Sin audio guardado" })}
+          {!hasAudio &&
+            item("Añadir audio y transcribirlo…", FileAudio, () => {
+              close();
+              onAddAudio();
+            }, { hint: "La grabación de esta reunión: se guarda y se transcribe; el texto que ya tenga se conserva como apoyo" })}
+          {item("Añadir transcripción…", FilePlus2, () => {
+            close();
+            onAddTranscript();
+          }, { hint: "De Teams, Zoom, subtítulos, Word o texto pegado" })}
           {item("Mostrar el audio en la carpeta", FolderOpen, () => {
             close();
             void revealAudio(session.id);
@@ -690,7 +711,6 @@ export function SessionDetailPane() {
     activeDetail,
     loadingDetail,
     selectedSessionId,
-    folders,
     tags,
     pendingSeekMs,
     consumePendingSeek,
@@ -704,7 +724,10 @@ export function SessionDetailPane() {
   } = useLibraryStore();
   const setActiveSection = useAppStore((s) => s.setActiveSection);
 
-  const [tab, setTab] = useState<"transcript" | "notes" | "audio">("transcript");
+  const [tab, setTab] = useState<"transcript" | "notes" | "audio" | "transcripts">("transcript");
+  const [transcriptCount, setTranscriptCount] = useState<number | null>(null);
+  const [addTranscriptOpen, setAddTranscriptOpen] = useState(false);
+  const [addAudioFiles, setAddAudioFiles] = useState<string[] | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -732,7 +755,13 @@ export function SessionDetailPane() {
     setShowRetranscribe(false);
     setPlaybackMs(0);
     setTab("transcript");
+    setTranscriptCount(null);
     scrollRef.current?.scrollTo({ top: 0 });
+    if (sessionId) {
+      void listSessionTranscripts(sessionId)
+        .then((l) => setTranscriptCount(l.length))
+        .catch(() => setTranscriptCount(null));
+    }
   }, [sessionId]);
 
   useEffect(() => {
@@ -834,6 +863,17 @@ export function SessionDetailPane() {
   };
 
   const unusedTags = tags.filter((t) => !sessionTagIds.includes(t.id));
+  const vadReady = useModelsStore.getState().models.some((m) => m.id === "silero-vad-v5" && m.installed);
+
+  const pickAudioForSession = async () => {
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      title: "Elegir la grabación de esta reunión",
+      filters: [{ name: "Audio y vídeo", extensions: MEDIA_EXTENSIONS }],
+    });
+    if (typeof picked === "string") setAddAudioFiles([picked]);
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -920,10 +960,17 @@ export function SessionDetailPane() {
               </button>
             )}
             <ExportMenu session={session} hasSpeakers={speakers.length > 0} hasNotes={notes.length > 0} />
-            {!session.deletedAt && <MoreMenu session={session} onRetranscribe={() => {
-              setGapsOnly(false);
-              setShowRetranscribe(true);
-            }} />}
+            {!session.deletedAt && (
+              <MoreMenu
+                session={session}
+                onRetranscribe={() => {
+                  setGapsOnly(false);
+                  setShowRetranscribe(true);
+                }}
+                onAddAudio={() => void pickAudioForSession()}
+                onAddTranscript={() => setAddTranscriptOpen(true)}
+              />
+            )}
             {confirmDelete ? (
               <>
                 <button
@@ -952,19 +999,9 @@ export function SessionDetailPane() {
 
         {/* Organize row */}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pb-2">
-          <select
-            className="h-6 rounded border border-zinc-200 bg-white px-1.5 text-xs text-zinc-700 outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-            value={session.folderId ?? ""}
-            onChange={(e) => void updateSessionMeta(session.id, { folderId: e.target.value || null })}
-            title="Carpeta"
-          >
-            <option value="">Sin carpeta</option>
-            {folders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.name}
-              </option>
-            ))}
-          </select>
+          <div className="w-44">
+            <FolderChoice size="sm" value={session.folderId ?? null} onChange={(id) => void updateSessionMeta(session.id, { folderId: id })} />
+          </div>
           {session.tags.map((t) => (
             <button
               key={t.id}
@@ -994,6 +1031,7 @@ export function SessionDetailPane() {
               { value: "transcript", label: "Transcripción", icon: FileText, badge: segments.length },
               { value: "notes", label: "Notas", icon: StickyNote, badge: notes.length },
               ...(session.audioPath ? [{ value: "audio" as const, label: "Audio", icon: FileAudio }] : []),
+              { value: "transcripts" as const, label: "Transcripciones", icon: GitCompare, badge: transcriptCount ?? undefined },
             ]}
           />
           {tab === "transcript" && segments.length > 0 && (
@@ -1161,14 +1199,35 @@ export function SessionDetailPane() {
         onWheel={() => setFollow(false)}
         onMouseDown={() => setFollow(false)}
       >
-        {tab === "audio" ? (
+        {tab === "transcripts" ? (
+          <TranscriptsPanel session={session} hasMain={segments.length > 0} onCountChange={setTranscriptCount} />
+        ) : tab === "audio" ? (
           <SessionAudioPanel session={session} />
         ) : tab === "notes" ? (
           <NotesPanel sessionId={session.id} notes={notes} playbackMs={playbackMs} onSeek={handleSeek} />
         ) : segments.length === 0 && gaps.length === 0 ? (
-          <EmptyState icon={FileText} title="Sin texto">
-            No se detectó voz en esta sesión.
-          </EmptyState>
+          session.audioPath ? (
+            <EmptyState icon={FileText} title="Sin texto">
+              No se detectó voz en esta sesión.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon={FileText}
+              title="Sesión sin audio ni texto"
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setAddTranscriptOpen(true)}>
+                    <FilePlus2 className="h-3.5 w-3.5" /> Añadir transcripción
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void pickAudioForSession()}>
+                    <FileAudio className="h-3.5 w-3.5" /> Añadir audio y transcribir
+                  </button>
+                </div>
+              }
+            >
+              Añade la transcripción de Teams (o de otra herramienta), o la grabación para transcribirla aquí.
+            </EmptyState>
+          )
         ) : (
           <div className="mx-auto max-w-3xl space-y-0.5 px-3 py-3">
             {timeline.map((item) =>
@@ -1208,6 +1267,35 @@ export function SessionDetailPane() {
           </div>
         )}
       </div>
+
+      {addTranscriptOpen && (
+        <AddTranscriptDialog
+          sessionId={session.id}
+          hasMain={segments.length > 0}
+          onClose={() => setAddTranscriptOpen(false)}
+          onAdded={(supportId) => {
+            void useLibraryStore.getState().refreshActiveDetail();
+            void listSessionTranscripts(session.id).then((l) => setTranscriptCount(l.length)).catch(() => {});
+            if (supportId) setTab("transcripts");
+          }}
+        />
+      )}
+      {addAudioFiles && (
+        <ImportDialog
+          files={addAudioFiles}
+          transcribe
+          vadInstalled={vadReady}
+          diarizationReady={false}
+          targetSession={{ id: session.id, title: session.title, hasText: segments.length > 0 }}
+          onClose={(created) => {
+            setAddAudioFiles(null);
+            if (created.length > 0) {
+              void useLibraryStore.getState().refreshActiveDetail();
+              void listSessionTranscripts(session.id).then((l) => setTranscriptCount(l.length)).catch(() => {});
+            }
+          }}
+        />
+      )}
 
       {/* Player */}
       <div className="shrink-0 border-t border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950/40">

@@ -411,6 +411,49 @@ fn format_transcript(detail: &SessionDetail) -> String {
     full
 }
 
+/// Supporting transcripts (Teams…) for the AI, within what is left of the budget once
+/// the main transcript is in. They help with names and terms; the main one rules.
+pub fn format_supporting_transcripts(
+    transcripts: &[crate::db::transcripts::SessionTranscriptDetail],
+    info: &SessionContextInfo,
+) -> String {
+    if transcripts.is_empty() {
+        return String::new();
+    }
+    let left = info.budget_tokens.saturating_sub(info.estimated_tokens.min(info.budget_tokens));
+    // Only half of what is left: the conversation history, the notes and the question
+    // also need room, and a prompt over the window fails outright.
+    let max_chars = ((left as f64) * 0.5 * 3.5) as usize;
+    let mut out = String::from(
+        "\n\nTranscripciones de apoyo de la misma reunión (de otras herramientas, como Teams). Úsalas para nombres de \
+         personas, términos y frases que la principal entendió mal; si se contradicen, explica la diferencia. \
+         Las marcas de tiempo citables son las de la transcripción principal.\n",
+    );
+    if max_chars < 400 {
+        out.push_str("(Existen, pero no caben en el contexto de este modelo.)\n");
+        return out;
+    }
+    let mut used = out.len();
+    for t in transcripts {
+        let header = format!("\n--- {} ---\n", t.record.title);
+        if used + header.len() > max_chars {
+            break;
+        }
+        out.push_str(&header);
+        used += header.len();
+        for l in &t.lines {
+            let line = if l.speaker.is_empty() { format!("{}\n", l.text) } else { format!("{}: {}\n", l.speaker, l.text) };
+            if used + line.len() > max_chars {
+                out.push_str("[… resto omitido por longitud …]\n");
+                return out;
+            }
+            used += line.len();
+            out.push_str(&line);
+        }
+    }
+    out
+}
+
 /// Formats a session transcript cleanly with `[HH:MM:SS]` markers and respects context budget.
 pub fn build_session_context(
     detail: &SessionDetail,

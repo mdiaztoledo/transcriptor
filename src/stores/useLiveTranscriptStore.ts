@@ -93,6 +93,8 @@ interface LiveTranscriptStoreState {
     folderId: string | null;
     tagIds: string[];
     keepAudio: "optimised" | "original" | "none";
+    /** Put the (single) file on this existing session. */
+    targetSessionId?: string | null;
   }) => Promise<string[]>;
   /** Cancels the file being imported and the ones still waiting. */
   cancelImport: () => Promise<void>;
@@ -368,6 +370,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
                 initialPrompt: params.initialPrompt,
                 useVad: params.useVad,
                 enableDiarization: params.enableDiarization,
+                targetSessionId: params.targetSessionId ?? null,
               });
               if (r.sessionId) created.push(r.sessionId);
             } else {

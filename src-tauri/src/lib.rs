@@ -13,6 +13,7 @@ mod jobobject;
 pub mod paths;
 pub mod security;
 pub mod stt;
+pub mod transcripts;
 
 use std::sync::{Arc, Mutex};
 
@@ -29,7 +30,7 @@ use crate::commands::ai::{
     stream_session_chat, test_ai_profile_connection, probe_ai_model,
 };
 use crate::commands::audio::{
-    get_audio_status, list_audio_sources, record_audio_test, start_audio_capture,
+    get_audio_status, set_audio_levels_enabled, list_audio_sources, record_audio_test, start_audio_capture,
     stop_audio_capture,
 };
 use crate::commands::library::{
@@ -54,17 +55,22 @@ use crate::commands::rag::{
 };
 use crate::commands::settings::{
     change_storage_location, get_app_settings, get_audio_storage_stats, get_storage_locations,
-    hide_overlay_window, restart_app, run_audio_retention_now, save_app_settings,
+    hide_overlay_window, enter_overlay_mode, enter_main_mode, restart_app, run_audio_retention_now, save_app_settings,
     show_main_window, toggle_overlay_window,
 };
 use crate::commands::stt::{
     add_live_quick_bookmark, get_live_segments, get_live_status, import_and_transcribe_media,
     retranscribe_session,
-    set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, forecast_imports, forecast_retranscribe, cancel_job, transcribe_pending_gaps, start_live_transcription, stop_live_transcription,
+    set_live_mic_muted, set_live_paused, set_live_transcription_paused, resume_live_transcription, import_audio_only, forecast_imports, forecast_retranscribe, cancel_job, transcribe_pending_gaps, forecast_gaps, start_live_transcription, stop_live_transcription,
 };
 use crate::commands::audio_files::{
     adopt_orphan_audio, convert_session_audio, delete_orphan_audio, export_session_audio,
     get_conversion_advice, get_session_audio_info, remove_sessions_audio_to_trash, scan_audio_folder,
+};
+use crate::commands::transcripts::{
+    add_session_transcript, apply_transcript_merge, compare_session_transcript, create_manual_session,
+    delete_session_transcript, get_session_transcript, list_session_transcripts, preview_transcript_file,
+    preview_transcript_text, promote_session_transcript, review_transcript_differences, update_session_transcript,
 };
 use crate::commands::setup::{get_setup_completed, plan_setup, set_setup_completed};
 use crate::commands::system::{get_system_status, refresh_hardware_report, AppState};
@@ -241,6 +247,7 @@ pub fn run() {
                 .get_app_settings()?;
             app.manage(state);
             desktop::setup_system_tray(app)?;
+            app.state::<AppState>().audio.set_app_handle(app.handle().clone());
             desktop::apply_startup_visibility(app.handle(), &settings);
             if let Err(err) = desktop::register_app_shortcuts(app.handle(), &settings) {
                 warn!(error = %err, "No se pudieron registrar todos los atajos globales al iniciar");
@@ -296,6 +303,7 @@ pub fn run() {
             start_audio_capture,
             stop_audio_capture,
             get_audio_status,
+            set_audio_levels_enabled,
             record_audio_test,
             list_model_catalog,
             download_model,
@@ -323,6 +331,19 @@ pub fn run() {
             adopt_orphan_audio,
             remove_sessions_audio_to_trash,
             transcribe_pending_gaps,
+            forecast_gaps,
+            preview_transcript_file,
+            preview_transcript_text,
+            add_session_transcript,
+            create_manual_session,
+            list_session_transcripts,
+            get_session_transcript,
+            update_session_transcript,
+            delete_session_transcript,
+            promote_session_transcript,
+            compare_session_transcript,
+            review_transcript_differences,
+            apply_transcript_merge,
             set_live_mic_muted,
             add_live_quick_bookmark,
             get_live_status,
@@ -391,6 +412,8 @@ pub fn run() {
             get_audio_storage_stats,
             toggle_overlay_window,
             hide_overlay_window,
+            enter_overlay_mode,
+            enter_main_mode,
             show_main_window,
             get_storage_locations,
             change_storage_location,

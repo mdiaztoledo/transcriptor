@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 use crate::ai::prompts::builtin_prompt_templates;
 use crate::error::AppError;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 const MIGRATION_0_NAME: &str = "initial_bootstrap";
 const MIGRATION_1_NAME: &str = "phase4_core_schema_fts5_vec";
@@ -15,6 +15,7 @@ const MIGRATION_5_NAME: &str = "v0_3_trash_archive_clean_labels_startup";
 const MIGRATION_6_NAME: &str = "v0_4_documents_fts_quick_summary";
 const MIGRATION_7_NAME: &str = "v0_5_audio_formats_acceleration_gaps";
 const MIGRATION_8_NAME: &str = "v0_7_library_conversations_local_rag_default";
+const MIGRATION_9_NAME: &str = "v0_9_supporting_transcripts";
 
 /// Applies all pending database migrations idempotently inside transactions.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -27,6 +28,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migration_6(conn)?;
     apply_migration_7(conn)?;
     apply_migration_8(conn)?;
+    apply_migration_9(conn)?;
     Ok(())
 }
 
@@ -569,6 +571,61 @@ fn apply_migration_8(conn: &mut Connection) -> Result<(), AppError> {
         params![now],
     )?;
     record_migration(&tx, 8, MIGRATION_8_NAME)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// v0.9: transcripts that support the main one (from Teams, another model…). They are
+/// searchable and the AI can use them; the main transcript stays in `segments`.
+fn apply_migration_9(conn: &mut Connection) -> Result<(), AppError> {
+    if is_migration_applied(conn, 9)? {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS session_transcripts (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            -- teams | zoom | vtt | srt | docx | md | txt | pasted | previous (an earlier main transcript)
+            source TEXT NOT NULL,
+            file_name TEXT,
+            lines_json TEXT NOT NULL,
+            -- Plain text, for search.
+            content TEXT NOT NULL,
+            word_count INTEGER NOT NULL DEFAULT 0,
+            has_times INTEGER NOT NULL DEFAULT 0,
+            speakers TEXT NOT NULL DEFAULT '',
+            -- Given to the AI along with the main transcript.
+            use_in_ai INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_transcripts_session ON session_transcripts(session_id, created_at);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS session_transcripts_fts USING fts5(
+            title,
+            content,
+            content='session_transcripts',
+            content_rowid='rowid',
+            tokenize='unicode61 remove_diacritics 2'
+        );
+        CREATE TRIGGER IF NOT EXISTS session_transcripts_ai AFTER INSERT ON session_transcripts BEGIN
+            INSERT INTO session_transcripts_fts(rowid, title, content) VALUES (new.rowid, new.title, new.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS session_transcripts_ad AFTER DELETE ON session_transcripts BEGIN
+            INSERT INTO session_transcripts_fts(session_transcripts_fts, rowid, title, content)
+            VALUES ('delete', old.rowid, old.title, old.content);
+        END;
+        CREATE TRIGGER IF NOT EXISTS session_transcripts_au AFTER UPDATE ON session_transcripts BEGIN
+            INSERT INTO session_transcripts_fts(session_transcripts_fts, rowid, title, content)
+            VALUES ('delete', old.rowid, old.title, old.content);
+            INSERT INTO session_transcripts_fts(rowid, title, content) VALUES (new.rowid, new.title, new.content);
+        END;
+        ",
+    )?;
+    record_migration(&tx, 9, MIGRATION_9_NAME)?;
     tx.commit()?;
     Ok(())
 }

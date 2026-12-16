@@ -93,6 +93,7 @@ export const CAPTURE_MODE_LABEL: Record<string, string> = {
   systemLoopback: "Sistema",
   micOnly: "Micrófono",
   imported: "Archivo",
+  manual: "Sin grabar aquí",
 };
 
 export const LANGUAGE_OPTIONS = [

@@ -44,6 +44,9 @@ pub struct DocumentSearchHit {
     pub document_title: String,
     pub snippet: String,
     pub score: f64,
+    /// "document" (minutes, summaries…) or "transcript" (a supporting transcript).
+    #[serde(default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +173,68 @@ impl Database {
                 document_title: row.get(3)?,
                 snippet: row.get(4)?,
                 score: row.get(5)?,
+                kind: "document".to_string(),
+            })
+        })?;
+        let mut hits = rows.collect::<Result<Vec<_>, _>>()?;
+        hits.extend(self.search_supporting_transcripts_fts(query, filters)?);
+        hits.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
+        hits.truncate(usize::try_from(limit).unwrap_or(30));
+        Ok(hits)
+    }
+
+    /// Full-text search over the supporting transcripts (Teams…).
+    pub fn search_supporting_transcripts_fts(
+        &self,
+        query: &str,
+        filters: &SearchFilters,
+    ) -> Result<Vec<DocumentSearchHit>, AppError> {
+        let fts_query = sanitize_fts5_query(query);
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut bind: Vec<Value> = vec![Value::Text(fts_query)];
+        let mut extra = String::new();
+        if let Some(sid) = &filters.session_id {
+            bind.push(Value::Text(sid.clone()));
+            extra.push_str(&format!(" AND t.session_id = ?{}", bind.len()));
+        }
+        if let Some(fid) = &filters.folder_id {
+            bind.push(Value::Text(fid.clone()));
+            extra.push_str(&format!(" AND sess.folder_id = ?{}", bind.len()));
+        }
+        if let Some(tid) = &filters.tag_id {
+            bind.push(Value::Text(tid.clone()));
+            extra.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM session_tags st WHERE st.session_id = sess.id AND st.tag_id = ?{})",
+                bind.len()
+            ));
+        }
+        let limit = i64::try_from(filters.limit.unwrap_or(30).clamp(1, 200)).unwrap_or(30);
+        bind.push(Value::Integer(limit));
+        let sql = format!(
+            "
+            SELECT t.id, t.session_id, sess.title, t.title,
+                   snippet(session_transcripts_fts, 1, '[[', ']]', '…', 18), bm25(session_transcripts_fts)
+            FROM session_transcripts_fts
+            INNER JOIN session_transcripts t ON t.rowid = session_transcripts_fts.rowid
+            INNER JOIN sessions sess ON sess.id = t.session_id
+            WHERE session_transcripts_fts MATCH ?1 AND sess.deleted_at IS NULL{extra}
+            ORDER BY bm25(session_transcripts_fts) ASC
+            LIMIT ?{}
+            ",
+            bind.len()
+        );
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| {
+            Ok(DocumentSearchHit {
+                output_id: row.get(0)?,
+                session_id: row.get(1)?,
+                session_title: row.get(2)?,
+                document_title: row.get(3)?,
+                snippet: row.get(4)?,
+                score: row.get(5)?,
+                kind: "transcript".to_string(),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)

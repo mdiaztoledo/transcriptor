@@ -1,6 +1,6 @@
 [package]
 name = "transcriptor"
-version = "0.8.0"
+version = "0.9.0"
 description = "Aplicación local de transcripción en tiempo real y análisis con IA para Windows 11"
 authors = ["mdiaztoledo"]
 license = "MIT"
@@ -58,6 +58,9 @@ flacenc = "0.5"
 mp3lame-encoder = "0.3"
 claxon = "0.4"
 trash = "5"
+regex = "1"
+encoding_rs = "0.8"
+similar = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.58"

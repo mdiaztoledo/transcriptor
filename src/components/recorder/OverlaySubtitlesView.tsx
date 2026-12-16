@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, Maximize2, Mic, MicOff, Pause, Play, X } from "lucide-react";
+import { BookmarkPlus, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
 import {
   addLiveQuickBookmark,
+  enterMainMode,
   formatTauriError,
   hideOverlayWindow,
   onAppShortcut,
+  onOverlayNotice,
   onTranscriptFinal,
   onTranscriptPartial,
-  showMainWindow,
+  sendLiveCommand,
 } from "../../lib/tauri";
 import { subscribeAll } from "../../lib/eventBridge";
 import { formatShortClock } from "../../lib/format";
@@ -17,7 +19,9 @@ import { useStickToBottom } from "../ui/primitives";
 
 /**
  * Always-on-top subtitles window (separate webview, separate JS context).
- * Shows the last few lines and the provisional text, nothing else.
+ * Shows the last lines and the provisional text, plus the controls of the recording:
+ * start/stop recording and transcription are asked to the main window, which has the
+ * devices, model and folder chosen.
  */
 export function OverlaySubtitlesView() {
   const status = useLiveTranscriptStore((s) => s.status);
@@ -26,17 +30,29 @@ export function OverlaySubtitlesView() {
   const { syncLiveState, refreshStatus, applyPartial, applyFinal, togglePause, toggleMicMute } =
     useLiveTranscriptStore.getState();
   const [notice, setNotice] = useState<string | null>(null);
+  /** An action sent to the main window and not yet reflected in the status. */
+  const [pending, setPending] = useState<"rec" | "stt" | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+
+  const flash = (msg: string, ms = 2500) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), ms);
+  };
 
   useEffect(() => {
     // Opaque dark page: Windows 11 already rounds and shadows undecorated windows.
     document.documentElement.classList.add("dark");
     document.body.style.background = "#09090b";
     void syncLiveState();
-    const timer = setInterval(() => void refreshStatus(), 2000);
+    const timer = setInterval(() => void refreshStatus(), 1000);
     const unsubscribe = subscribeAll([
       onTranscriptPartial(applyPartial),
       onTranscriptFinal(applyFinal),
-      onAppShortcut(() => void refreshStatus()),
+      onAppShortcut(() => setTimeout(() => void refreshStatus(), 300)),
+      onOverlayNotice((msg) => {
+        setPending(null);
+        flash(msg, 6000);
+      }),
     ]);
     return () => {
       clearInterval(timer);
@@ -46,51 +62,116 @@ export function OverlaySubtitlesView() {
 
   // When a new session starts, the old lines from the previous one must go.
   useEffect(() => {
-    if (status.active && status.sessionId) {
-      void syncLiveState();
-    }
+    if (status.active && status.sessionId) void syncLiveState();
   }, [status.active, status.sessionId, syncLiveState]);
+
+  // The status changed: whatever was pending has happened.
+  useEffect(() => {
+    setPending(null);
+  }, [status.active, status.transcriptionPaused]);
+
+  // Smooth clock between status refreshes.
+  useEffect(() => {
+    setElapsed(status.elapsedMs);
+    if (!status.active || status.paused) return;
+    const base = Date.now() - status.elapsedMs;
+    const t = setInterval(() => setElapsed(Date.now() - base), 500);
+    return () => clearInterval(t);
+  }, [status.active, status.paused, status.elapsedMs]);
 
   const recent = segments.slice(-4);
   const partialList = useMemo(
-    () =>
-      Object.values(partials).filter((p): p is LivePartialEvent => Boolean(p && p.text.trim())),
+    () => Object.values(partials).filter((p): p is LivePartialEvent => Boolean(p && p.text.trim())),
     [partials]
   );
-  const { ref } = useStickToBottom<HTMLDivElement>(
-    `${segments.length}:${partialList.map((p) => p.text.length).join(",")}`
-  );
+  const { ref } = useStickToBottom<HTMLDivElement>(`${segments.length}:${partialList.map((p) => p.text.length).join(",")}`);
 
   const bookmark = async () => {
     try {
       const ms = await addLiveQuickBookmark("Marcador (subtítulos)");
-      setNotice(`Marcador en ${formatShortClock(ms)}`);
+      flash(`Marcador en ${formatShortClock(ms)}`);
     } catch (err) {
-      setNotice(formatTauriError(err));
+      flash(formatTauriError(err));
     }
-    setTimeout(() => setNotice(null), 2000);
   };
 
+  const toggleRecording = () => {
+    setPending("rec");
+    flash(status.active ? "Deteniendo…" : "Empezando…", 8000);
+    void sendLiveCommand("toggleRecording");
+    // If nothing changes the button must not stay stuck.
+    setTimeout(() => setPending((p) => (p === "rec" ? null : p)), 15000);
+  };
+  const toggleTranscription = () => {
+    setPending("stt");
+    void sendLiveCommand("toggleTranscription");
+    setTimeout(() => setPending((p) => (p === "stt" ? null : p)), 15000);
+  };
+
+  const recordOnly = status.engineId === "solo-audio";
   const iconBtn =
-    "inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/10 hover:text-white";
+    "inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40";
+  const stateLabel = !status.active
+    ? "Sin grabación"
+    : status.paused
+      ? "En pausa"
+      : recordOnly
+        ? "Grabando"
+        : status.transcriptionPaused
+          ? "Grabando · sin transcribir"
+          : "Transcribiendo";
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
-      <div data-tauri-drag-region className="flex h-8 shrink-0 cursor-move items-center gap-2 px-2.5">
-        <span
-          data-tauri-drag-region
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            status.active ? (status.paused ? "bg-amber-400" : "animate-pulse bg-red-500") : "bg-zinc-600"
+      <div data-tauri-drag-region className="flex h-8 shrink-0 cursor-move items-center gap-1.5 px-2">
+        <button
+          type="button"
+          onClick={toggleRecording}
+          disabled={pending === "rec"}
+          className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-semibold disabled:opacity-50 ${
+            status.active ? "bg-red-600/90 text-white hover:bg-red-600" : "bg-white/10 text-zinc-100 hover:bg-white/20"
           }`}
-        />
-        <span data-tauri-drag-region className="truncate text-[11px] font-medium text-zinc-400">
-          {notice ??
-            (status.active ? (status.paused ? "En pausa" : "Transcribiendo") : "Sin grabación activa")}
+          title={status.active ? "Detener la grabación (se guarda en la Biblioteca)" : "Empezar a grabar con lo elegido en la ventana principal"}
+        >
+          {status.active ? <Square className="h-3 w-3 fill-current" /> : <span className="h-2 w-2 rounded-full bg-red-500" />}
+          {status.active ? "Detener" : "Grabar"}
+        </button>
+        {status.active && !recordOnly && (
+          <button
+            type="button"
+            onClick={toggleTranscription}
+            disabled={pending === "stt"}
+            className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] disabled:opacity-50 ${
+              status.transcriptionPaused ? "bg-amber-500/20 text-amber-200 hover:bg-amber-500/30" : "text-zinc-300 hover:bg-white/10"
+            }`}
+            title={
+              status.transcriptionPaused
+                ? "Volver a transcribir en directo"
+                : "Dejar de transcribir pero seguir grabando el audio (lo que falte se transcribe después)"
+            }
+          >
+            <FileText className="h-3 w-3" />
+            {status.transcriptionPaused ? "Transcribir" : "Parar texto"}
+          </button>
+        )}
+        <span data-tauri-drag-region className="ml-1 flex min-w-0 items-center gap-1.5 truncate text-[11px] font-medium text-zinc-400">
+          {status.active && (
+            <span
+              data-tauri-drag-region
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.paused ? "bg-amber-400" : "animate-pulse bg-red-500"}`}
+            />
+          )}
+          {notice ?? (
+            <>
+              {stateLabel}
+              {status.active && <span className="timestamp text-zinc-500">{formatShortClock(elapsed)}</span>}
+            </>
+          )}
         </span>
-        <div className="ml-auto flex items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {status.active && (
             <>
-              <button type="button" className={iconBtn} onClick={() => void togglePause()} title={status.paused ? "Reanudar" : "Pausar"}>
+              <button type="button" className={iconBtn} onClick={() => void togglePause()} title={status.paused ? "Reanudar" : "Pausar (ni graba ni transcribe)"}>
                 {status.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
               </button>
               <button
@@ -106,10 +187,15 @@ export function OverlaySubtitlesView() {
               </button>
             </>
           )}
-          <button type="button" className={iconBtn} onClick={() => void showMainWindow()} title="Abrir Transcriptor">
+          <button
+            type="button"
+            className={iconBtn}
+            onClick={() => void enterMainMode()}
+            title="Volver a la ventana principal (cierra esta ventana flotante)"
+          >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
-          <button type="button" className={iconBtn} onClick={() => void hideOverlayWindow()} title="Cerrar subtítulos">
+          <button type="button" className={iconBtn} onClick={() => void hideOverlayWindow()} title="Cerrar la ventana flotante">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -118,7 +204,11 @@ export function OverlaySubtitlesView() {
       <div ref={ref} className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-2.5 text-[15px] leading-snug">
         {recent.length === 0 && partialList.length === 0 ? (
           <p className="pt-2 text-center text-xs text-zinc-500">
-            {status.active ? "Escuchando…" : "Los subtítulos aparecerán aquí cuando empieces a grabar."}
+            {status.active
+              ? recordOnly || status.transcriptionPaused
+                ? "Grabando el audio, sin transcribir."
+                : "Escuchando…"
+              : "Pulsa «Grabar» para empezar con lo elegido en la ventana principal."}
           </p>
         ) : (
           <>

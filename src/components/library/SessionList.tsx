@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
+  CalendarPlus,
+  GitCompare,
   CheckSquare,
   MinusSquare,
   FileText,
@@ -26,7 +28,9 @@ import { useLibraryStore } from "../../stores/useLibraryStore";
 import type { SessionSummaryRecord } from "../../types";
 import { EmptyState, Segmented, Spinner } from "../ui/primitives";
 import { setDraggedSessions } from "./dnd";
+import { FolderChoice } from "../ui/FolderChoice";
 import { BatchTagPicker } from "./BatchTagPicker";
+import { NewSessionDialog } from "./NewSessionDialog";
 
 function Highlighted({ snippet }: { snippet: string }) {
   const parts = snippet.split(/(\[\[.*?\]\])/g);
@@ -77,6 +81,7 @@ export function SessionList() {
     showMore,
   } = useLibraryStore();
   const [confirm, setConfirm] = useState<"deletePermanently" | "deleteAudio" | "emptyTrash" | null>(null);
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
   const openDocument = (sessionId: string, outputId: string) => {
     const ai = useAiStore.getState();
     ai.setFocusedSession(sessionId);
@@ -129,7 +134,8 @@ export function SessionList() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 space-y-2 border-b border-zinc-200 p-2.5 dark:border-zinc-800">
-        <div className="relative">
+        <div className="flex items-center gap-1.5">
+        <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute top-2 left-2.5 h-4 w-4 text-zinc-400" />
           <input
             className="input pr-7 pl-8"
@@ -157,6 +163,16 @@ export function SessionList() {
             </button>
           )}
         </div>
+          <button
+            type="button"
+            className="btn btn-sm h-8 shrink-0"
+            onClick={() => setNewSessionOpen(true)}
+            title="Crear una sesión para una reunión que no se grabó aquí: con la transcripción de Teams, con un audio, o vacía"
+          >
+            <CalendarPlus className="h-3.5 w-3.5" /> Nueva
+          </button>
+        </div>
+        {newSessionOpen && <NewSessionDialog onClose={() => setNewSessionOpen(false)} />}
         {isSearching ? (
           <Segmented
             value={searchMode}
@@ -278,23 +294,9 @@ export function SessionList() {
                 </>
               ) : (
                 <>
-                  <select
-                    className="h-7 rounded-md border border-zinc-300 bg-white px-1.5 text-xs text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value === "") return;
-                      void moveToFolder(checkedIds, e.target.value === "__none" ? null : e.target.value);
-                    }}
-                    title="Mover a carpeta"
-                  >
-                    <option value="">Mover a…</option>
-                    <option value="__none">Sin carpeta</option>
-                    {folders.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="w-36">
+                    <FolderChoice size="sm" value={null} title="Mover a…" onChange={(id) => void moveToFolder(checkedIds, id)} />
+                  </div>
                   <BatchTagPicker ids={checkedIds} />
                   {inArchive ? (
                     <button type="button" className="btn btn-sm" onClick={() => void batch("unarchive")} title="Sacar del archivo">
@@ -336,17 +338,23 @@ export function SessionList() {
             </p>
             {searchMode === "fts5" && documentHits.length > 0 && (
               <div className="mb-1 border-b border-zinc-100 pb-1 dark:border-zinc-800">
-                <p className="px-1.5 pt-1 pb-0.5 text-[11px] font-semibold text-zinc-500">En actas, resúmenes y traducciones</p>
+                <p className="px-1.5 pt-1 pb-0.5 text-[11px] font-semibold text-zinc-500">En actas, resúmenes y transcripciones de apoyo</p>
                 {documentHits.map((hit) => (
                   <button
                     key={hit.outputId}
                     type="button"
-                    onClick={() => openDocument(hit.sessionId, hit.outputId)}
+                    onClick={() =>
+                      hit.kind === "transcript" ? void useLibraryStore.getState().selectSession(hit.sessionId) : openDocument(hit.sessionId, hit.outputId)
+                    }
                     className="block w-full rounded-md px-2 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    title="Abrir el documento en el Asistente IA"
+                    title={hit.kind === "transcript" ? "Abrir la sesión (está en su pestaña «Transcripciones»)" : "Abrir el documento en el Asistente IA"}
                   >
                     <div className="flex items-center gap-2 text-xs">
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent-600 dark:text-accent-400" />
+                      {hit.kind === "transcript" ? (
+                        <GitCompare className="h-3.5 w-3.5 shrink-0 text-peer-600 dark:text-peer-400" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-600 dark:text-accent-400" />
+                      )}
                       <span className="truncate font-semibold text-zinc-800 dark:text-zinc-100">{hit.documentTitle}</span>
                       <span className="ml-auto shrink-0 truncate text-[11px] text-zinc-400">{hit.sessionTitle}</span>
                     </div>

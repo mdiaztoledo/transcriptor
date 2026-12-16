@@ -427,7 +427,7 @@ pub async fn stream_session_chat(
         ));
     }
 
-    let (profile, detail, history, persisted_user_msg, has_chunks, emb_settings) = {
+    let (profile, detail, history, persisted_user_msg, has_chunks, emb_settings, supporting) = {
         let db = state
             .db
             .lock()
@@ -440,6 +440,7 @@ pub async fn stream_session_chat(
             ));
         }
         let detail = db.get_session_detail(&session_id)?;
+        let supporting = db.transcripts_for_ai(&session_id)?;
         let history = db.list_session_chat_messages(&session_id)?;
         let has_chunks = db.session_has_chunks(&session_id)?;
         let emb_settings = db.get_embedding_settings()?;
@@ -450,7 +451,7 @@ pub async fn stream_session_chat(
             Some(profile.id.clone()),
             Some(profile.model.clone()),
         )?;
-        (profile, detail, history, user_msg, has_chunks, emb_settings)
+        (profile, detail, history, user_msg, has_chunks, emb_settings, supporting)
     };
 
     let (profile, api_key) = resolve_runtime_profile(&state, profile).await?;
@@ -527,8 +528,12 @@ pub async fn stream_session_chat(
          Responde de forma clara en Markdown (tablas o listas cuando ayuden).\n\
          {}\n\
          Si algo no figura en la transcripción ni en las notas, dilo con honestidad.\n\n\
-         Transcripción de referencia:\n{}{}",
-        detail.session.title, cite_rule, transcript_block, notes_block
+         Transcripción de referencia:\n{}{}{}",
+        detail.session.title,
+        cite_rule,
+        transcript_block,
+        crate::ai::format_supporting_transcripts(&supporting, &ctx_info),
+        notes_block
     );
 
     let mut messages = Vec::new();
@@ -656,7 +661,7 @@ pub async fn run_prompt_template(
     options: Option<AiContextOptions>,
 ) -> Result<(), AppError> {
     let opts = options.unwrap_or_default();
-    let (template, profile, detail) = {
+    let (template, profile, detail, supporting) = {
         let db = state
             .db
             .lock()
@@ -683,13 +688,15 @@ pub async fn run_prompt_template(
         }
 
         let detail = db.get_session_detail(&session_id)?;
-        (template, profile, detail)
+        let supporting = db.transcripts_for_ai(&session_id)?;
+        (template, profile, detail, supporting)
     };
 
     let (profile, api_key) = resolve_runtime_profile(&state, profile).await?;
     let kind = ProviderKind::parse(&profile.provider_kind)?;
-    let (transcript_block, _ctx) =
+    let (mut transcript_block, ctx) =
         build_session_context(&detail, profile.context_window, profile.max_tokens);
+    transcript_block.push_str(&crate::ai::format_supporting_transcripts(&supporting, &ctx));
     let rendered_user =
         render_user_prompt_with(&template.user_prompt, &detail, &transcript_block, opts.include_notes);
 

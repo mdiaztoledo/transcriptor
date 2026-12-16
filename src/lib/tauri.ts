@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AiContextOptions,
   AiProfileRecord,
@@ -26,7 +26,6 @@ import type {
   HubRepoHit,
   LocalLlmStatus,
   MaintenanceReport,
-  RetranscribeProgressEvent,
   StorageLocations,
   ExportOutput,
   FolderRecord,
@@ -121,6 +120,25 @@ export function onAudioLevels(
 ): Promise<UnlistenFn> {
   return listen<AudioLevelsEvent>("audio:levels", (ev) => callback(ev.payload));
 }
+
+/** All channels silent for a while during a recording (and when sound returns). */
+export interface AudioSilenceEvent {
+  silent: boolean;
+  silentMs: number;
+  /** At the start of a recording: most likely the wrong devices. */
+  early: boolean;
+}
+
+export function onAudioSilence(callback: (event: AudioSilenceEvent) => void): Promise<UnlistenFn> {
+  return listen<AudioSilenceEvent>("audio:silence", (ev) => callback(ev.payload));
+}
+
+export function onAudioEcho(callback: (echo: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>("audio:echo", (ev) => callback(ev.payload));
+}
+
+/** Level bars on screen or not; while off the backend computes and sends nothing. */
+export const setAudioLevelsEnabled = (enabled: boolean) => invoke<void>("set_audio_levels_enabled", { enabled });
 
 export function onAudioDeviceEvent(
   callback: (event: AudioDeviceChangeEvent) => void
@@ -295,12 +313,14 @@ export interface GapTranscriptionResult {
 }
 
 export async function transcribePendingGaps(params: {
+  jobId?: string;
   sessionId: string;
   modelId: string;
   language?: string | null;
   initialPrompt?: string | null;
 }): Promise<GapTranscriptionResult> {
   return invoke<GapTranscriptionResult>("transcribe_pending_gaps", {
+    jobId: params.jobId ?? null,
     sessionId: params.sessionId,
     modelId: params.modelId,
     language: params.language ?? null,
@@ -341,7 +361,7 @@ export type JobPhase = "preparing" | "readingAudio" | "analysing" | "transcribin
 /** Progress of an import or a retranscription (`job:progress`). */
 export interface JobProgress {
   jobId: string;
-  kind: "import" | "retranscribe";
+  kind: "import" | "retranscribe" | "gaps" | "review";
   label: string;
   phase: JobPhase;
   /** 0 to 1 over the whole job. */
@@ -355,6 +375,141 @@ export interface JobProgress {
   sessionId: string | null;
 }
 
+// --- Transcripts from other tools, sessions without audio, comparison and merge ---
+
+export interface ParsedLine {
+  speaker: string;
+  startMs: number | null;
+  endMs: number | null;
+  text: string;
+}
+
+export interface ParsedTranscript {
+  format: string;
+  lines: ParsedLine[];
+  hasTimes: boolean;
+  speakers: string[];
+  words: number;
+}
+
+export interface TranscriptPreview {
+  fileName: string | null;
+  source: string;
+  parsed: ParsedTranscript;
+  sample: ParsedLine[];
+  durationMs: number | null;
+  warnings: string[];
+}
+
+export interface SessionTranscriptRecord {
+  id: string;
+  sessionId: string;
+  title: string;
+  source: string;
+  fileName: string | null;
+  wordCount: number;
+  hasTimes: boolean;
+  speakers: string[];
+  useInAi: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionTranscriptDetail extends SessionTranscriptRecord {
+  lines: ParsedLine[];
+}
+
+export interface TranscriptInput {
+  path?: string | null;
+  text?: string | null;
+  title?: string | null;
+}
+
+export interface TranscriptDifference {
+  id: number;
+  kind: "replace" | "insert" | "delete";
+  primaryText: string;
+  supportText: string;
+  contextBefore: string;
+  contextAfter: string;
+  startMs: number | null;
+  primarySpeaker: string;
+  supportSpeaker: string;
+  minor: boolean;
+  block: boolean;
+}
+
+export interface SpeakerSuggestion {
+  from: string;
+  to: string;
+  share: number;
+  fragments: number;
+}
+
+export interface TranscriptComparison {
+  transcriptId: string;
+  fingerprint: string;
+  similarity: number;
+  primaryWords: number;
+  supportWords: number;
+  differences: TranscriptDifference[];
+  relevant: number;
+  speakers: SpeakerSuggestion[];
+  fragmentsWithSpeaker: number;
+  supportHasSpeakers: boolean;
+}
+
+export interface MergeDecision {
+  id: number;
+  choice: "primary" | "support" | "custom";
+  text?: string | null;
+}
+
+export interface AiVerdict {
+  id: number;
+  choice: "primary" | "support" | "custom";
+  text?: string | null;
+  reason: string;
+}
+
+export interface AiReview {
+  verdicts: AiVerdict[];
+  summary: string;
+  model: string;
+  reviewed: number;
+}
+
+export const TRANSCRIPT_EXTENSIONS = ["vtt", "srt", "txt", "md", "markdown", "docx"];
+
+export const previewTranscriptFile = (path: string) => invoke<TranscriptPreview>("preview_transcript_file", { path });
+export const previewTranscriptText = (text: string) => invoke<TranscriptPreview>("preview_transcript_text", { text });
+/** Adds a transcript; returns the supporting record, or null when it became the main one. */
+export const addSessionTranscript = (sessionId: string, input: TranscriptInput, asMain = false) =>
+  invoke<SessionTranscriptRecord | null>("add_session_transcript", { sessionId, input, asMain });
+export const createManualSession = (input: {
+  title: string;
+  startedAt?: string | null;
+  durationMs?: number | null;
+  folderId?: string | null;
+  tagIds?: string[];
+  language?: string | null;
+  transcript?: TranscriptInput | null;
+}) => invoke<SessionSummaryRecord>("create_manual_session", { input });
+export const listSessionTranscripts = (sessionId: string) =>
+  invoke<SessionTranscriptRecord[]>("list_session_transcripts", { sessionId });
+export const getSessionTranscript = (transcriptId: string) =>
+  invoke<SessionTranscriptDetail>("get_session_transcript", { transcriptId });
+export const updateSessionTranscript = (transcriptId: string, patch: { title?: string; useInAi?: boolean }) =>
+  invoke<void>("update_session_transcript", { transcriptId, title: patch.title ?? null, useInAi: patch.useInAi ?? null });
+export const deleteSessionTranscript = (transcriptId: string) => invoke<void>("delete_session_transcript", { transcriptId });
+export const promoteSessionTranscript = (transcriptId: string) => invoke<number>("promote_session_transcript", { transcriptId });
+export const compareSessionTranscript = (transcriptId: string) =>
+  invoke<TranscriptComparison>("compare_session_transcript", { transcriptId });
+export const reviewTranscriptDifferences = (jobId: string, transcriptId: string, profileId?: string | null, includeMinor = false) =>
+  invoke<AiReview>("review_transcript_differences", { jobId, transcriptId, profileId: profileId ?? null, includeMinor });
+export const applyTranscriptMerge = (transcriptId: string, fingerprint: string, decisions: MergeDecision[], useSpeakers: boolean) =>
+  invoke<{ textsChanged: number; speakersChanged: number }>("apply_transcript_merge", { transcriptId, fingerprint, decisions, useSpeakers });
+
 export interface ImportOptions {
   filePath: string;
   title?: string | null;
@@ -367,6 +522,8 @@ export interface ImportOptions {
   initialPrompt?: string | null;
   useVad?: boolean;
   enableDiarization?: boolean;
+  /** Put the audio on this existing session (created by hand, or with only a Teams text). */
+  targetSessionId?: string | null;
 }
 
 export interface ImportForecast {
@@ -390,6 +547,8 @@ export const forecastImports = (filePaths: string[], modelId: string) =>
   invoke<ImportForecast[]>("forecast_imports", { filePaths, modelId });
 export const forecastRetranscribe = (sessionId: string, modelId: string) =>
   invoke<RetranscribeForecast>("forecast_retranscribe", { sessionId, modelId });
+export const forecastGaps = (sessionId: string, modelId: string) =>
+  invoke<RetranscribeForecast>("forecast_gaps", { sessionId, modelId });
 export const cancelJob = (jobId: string) => invoke<boolean>("cancel_job", { jobId });
 
 export async function importAndTranscribeMedia(jobId: string, options: ImportOptions): Promise<ImportedTranscriptionResult> {
@@ -655,12 +814,6 @@ export async function retranscribeSession(params: {
     initialPrompt: params.initialPrompt ?? null,
     enableDiarization: params.enableDiarization ?? false,
   });
-}
-
-export function onRetranscribeProgress(
-  callback: (event: RetranscribeProgressEvent) => void
-): Promise<UnlistenFn> {
-  return listen<RetranscribeProgressEvent>("session:retranscribe-progress", (ev) => callback(ev.payload));
 }
 
 // --- Local LLM & translation ---
@@ -1020,6 +1173,23 @@ export async function runAudioRetentionNow(): Promise<AudioRetentionReport> {
 
 export async function getAudioStorageStats(): Promise<AudioRetentionReport> {
   return invoke<AudioRetentionReport>("get_audio_storage_stats");
+}
+
+/** Floating window with controls in front; the main window goes to the tray. */
+export const enterOverlayMode = () => invoke<void>("enter_overlay_mode");
+/** Main window back in front; the floating window closes. */
+export const enterMainMode = () => invoke<void>("enter_main_mode");
+
+/**
+ * Asks the main window (it has the devices, model and folder chosen) to act on the
+ * recording. Used by the floating window, which has none of that.
+ */
+export const sendLiveCommand = (action: "toggleRecording" | "toggleTranscription") =>
+  emit("app:shortcut", { action, paused: null, micMuted: null, timestampMs: null });
+
+/** Message from the main window for the floating one (an error starting, say). */
+export function onOverlayNotice(callback: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>("overlay:notice", (ev) => callback(ev.payload));
 }
 
 export async function toggleOverlayWindow(): Promise<boolean> {

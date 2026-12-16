@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { uiStorage } from "../lib/persist";
 import {
+  type AudioSilenceEvent,
   formatTauriError,
   getAudioStatus,
   listAudioSources,
@@ -13,7 +14,6 @@ import type {
   AudioCaptureStatus,
   AudioDeviceChangeEvent,
   AudioDevicesSnapshot,
-  AudioLevelsEvent,
   CaptureConfig,
   CaptureMode,
   WavTestReport,
@@ -24,7 +24,10 @@ interface AudioStoreState {
   loadingSources: boolean;
   config: CaptureConfig;
   status: AudioCaptureStatus;
-  levels: AudioLevelsEvent;
+  /** Level bars shown (off by default: then nothing is measured or sent). */
+  showMeters: boolean;
+  silence: AudioSilenceEvent | null;
+  echo: boolean;
   lastDeviceEvent: AudioDeviceChangeEvent | null;
   testingWav: boolean;
   wavReport: WavTestReport | null;
@@ -38,21 +41,15 @@ interface AudioStoreState {
   setLoopbackDeviceId: (id: string | null) => void;
   setTargetPid: (pid: number | null) => void;
   setIncludeMicWithProcess: (include: boolean) => void;
-  setLevels: (levels: AudioLevelsEvent) => void;
+  setShowMeters: (show: boolean) => void;
+  setSilence: (event: AudioSilenceEvent | null) => void;
+  setEcho: (echo: boolean) => void;
   setLastDeviceEvent: (event: AudioDeviceChangeEvent | null) => void;
   startCapture: () => Promise<void>;
   stopCapture: () => Promise<void>;
   runWavTest: (durationSecs?: number) => Promise<void>;
   clearError: () => void;
 }
-
-const DEFAULT_LEVELS: AudioLevelsEvent = {
-  micRms: 0,
-  micPeak: 0,
-  loopbackRms: 0,
-  loopbackPeak: 0,
-  crossEchoDetected: false,
-};
 
 export const useAudioStore = create<AudioStoreState>()(
   persist(
@@ -74,7 +71,9 @@ export const useAudioStore = create<AudioStoreState>()(
     hotSwapCount: 0,
     crossEchoDetected: false,
   },
-  levels: DEFAULT_LEVELS,
+  showMeters: false,
+  silence: null,
+  echo: false,
   lastDeviceEvent: null,
   testingWav: false,
   wavReport: null,
@@ -139,14 +138,9 @@ export const useAudioStore = create<AudioStoreState>()(
       config: { ...state.config, includeMicWithProcess },
     })),
 
-  setLevels: (levels) =>
-    set((state) => ({
-      levels,
-      status: {
-        ...state.status,
-        crossEchoDetected: levels.crossEchoDetected,
-      },
-    })),
+  setShowMeters: (showMeters) => set({ showMeters }),
+  setSilence: (silence) => set({ silence: silence?.silent ? silence : null }),
+  setEcho: (echo) => set((state) => ({ echo, status: { ...state.status, crossEchoDetected: echo } })),
 
   setLastDeviceEvent: (lastDeviceEvent) =>
     set((state) => ({
@@ -176,7 +170,8 @@ export const useAudioStore = create<AudioStoreState>()(
       const status = await stopAudioCapture();
       set({
         status,
-        levels: DEFAULT_LEVELS,
+        echo: false,
+        silence: null,
         togglingCapture: false,
       });
     } catch (err) {
@@ -195,7 +190,6 @@ export const useAudioStore = create<AudioStoreState>()(
       set({
         wavReport,
         status,
-        levels: DEFAULT_LEVELS,
         testingWav: false,
       });
     } catch (err) {
@@ -215,6 +209,7 @@ export const useAudioStore = create<AudioStoreState>()(
     // Device ids and PIDs can disappear between runs; only the mode and the
     // "include mic" preference are stable enough to remember.
     partialize: (s) => ({
+      showMeters: s.showMeters,
       config: {
         ...s.config,
         micDeviceId: null,
@@ -226,6 +221,7 @@ export const useAudioStore = create<AudioStoreState>()(
       const p = persisted as Partial<AudioStoreState> | undefined;
       return {
         ...current,
+        showMeters: p?.showMeters ?? false,
         config: { ...current.config, ...(p?.config ?? {}) },
       };
     },

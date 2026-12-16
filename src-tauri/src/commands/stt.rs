@@ -298,17 +298,20 @@ pub struct GapTranscriptionResult {
 
 /// Transcribes the stretches of a session that were left without text (because live
 /// transcription was stopped, or could not keep up) from the saved audio.
+/// Transcribes the stretches recorded without text, with progress (`job:progress`),
+/// a forecast and cancellation. Each finished stretch is saved at once, so cancelling
+/// keeps what was already done.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn transcribe_pending_gaps(
     app: AppHandle,
     state: State<'_, AppState>,
+    job_id: Option<String>,
     session_id: String,
     model_id: String,
     language: Option<String>,
     initial_prompt: Option<String>,
 ) -> Result<GapTranscriptionResult, AppError> {
-    use tauri::Emitter;
-
     if state.live_pipeline.is_busy(&session_id) {
         return Err(AppError::Stt("Esta sesión se está grabando o terminando de transcribir. Espera a que acabe.".to_string()));
     }
@@ -318,12 +321,12 @@ pub async fn transcribe_pending_gaps(
     let use_gpu = should_use_gpu(&state)?;
     let db_arc = Arc::clone(&state.db);
 
-    let (audio_path, gaps, current_language) = {
+    let (audio_path, gaps, current_language, title) = {
         let db = db_arc
             .lock()
             .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
         let summary = db.get_session_summary(&session_id)?;
-        (summary.audio_path, db.list_gaps(&session_id)?, summary.language)
+        (summary.audio_path, db.list_gaps(&session_id)?, summary.language, summary.title)
     };
     if gaps.is_empty() {
         return Ok(GapTranscriptionResult { gaps_done: 0, segments_added: 0, gaps_left: 0 });
@@ -341,64 +344,119 @@ pub async fn transcribe_pending_gaps(
         use_gpu,
         preview: false,
     };
-    let sid = session_id.clone();
-    let emit_app = app.clone();
+    let job_id = job_id.filter(|j| !j.is_empty()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let speeds = crate::jobs::speeds_path(&state.app_data_dir);
+    let key = crate::jobs::speed_key(&model_id, model_engine.as_hardware_label(), use_gpu);
+    let prior = crate::jobs::SpeedBook::load(&speeds).get(&key);
+    let cancel = state.jobs.register(&job_id);
+    let jobs = Arc::clone(&state.jobs);
+    let job_for_cleanup = job_id.clone();
     let total = gaps.len();
+    let gaps_ms: u64 = gaps.iter().map(|g| g.end_ms.saturating_sub(g.start_ms)).sum();
 
-    tokio::task::spawn_blocking(move || {
-        let (samples, _) = crate::audio::codec::decode_audio_file(std::path::Path::new(&audio_path))?;
-        let mut engine = crate::stt::create_engine_for_model(model_engine, &model_path, options.use_gpu)?;
-        let rate = u64::from(crate::audio::TARGET_SAMPLE_RATE);
+    let result = tokio::task::spawn_blocking(move || {
+        let mut tracker =
+            crate::jobs::JobTracker::new(Some(app), job_id, crate::jobs::JobKind::Gaps, title, prior, cancel);
         let mut done = 0;
         let mut added = 0;
-        for (i, gap) in gaps.iter().enumerate() {
-            let _ = emit_app.emit(
-                "session:retranscribe-progress",
-                RetranscribeProgressEvent {
-                    session_id: sid.clone(),
-                    status: "running".to_string(),
-                    message: format!("Transcribiendo tramo {} de {total}…", i + 1),
-                },
-            );
-            let from = usize::try_from(gap.start_ms * rate / 1_000).unwrap_or(usize::MAX).min(samples.len());
-            let to = usize::try_from(gap.end_ms * rate / 1_000).unwrap_or(usize::MAX).min(samples.len());
-            let segs = crate::audio::importer::transcribe_samples_range(
-                samples[from..to].to_vec(),
-                gap.start_ms,
-                engine.as_mut(),
-                vad_path.as_deref(),
-                &options,
-                &VadConfig::default(),
-            )?;
-            let rows: Vec<NewSegmentInput> = segs
-                .into_iter()
-                .map(|s| NewSegmentInput {
-                    speaker_label: s.speaker_label,
-                    channel: "mixed".to_string(),
-                    start_ms: s.start_ms,
-                    end_ms: s.end_ms,
-                    text: s.text,
-                    confidence: None,
-                })
-                .collect();
-            let mut db = db_arc
-                .lock()
-                .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
-            added += db.fill_gap(gap.id, &rows)?;
-            done += 1;
+        let mut run = || -> Result<(), AppError> {
+            tracker.reading_audio();
+            let (samples, _) = crate::audio::codec::decode_audio_file(std::path::Path::new(&audio_path))?;
+            tracker.cancel.check()?;
+            tracker.audio_known(gaps_ms);
+            let mut engine = crate::stt::create_engine_for_model(model_engine, &model_path, options.use_gpu)?;
+            let rate = u64::from(crate::audio::TARGET_SAMPLE_RATE);
+            tracker.transcription_starts();
+            tracker.transcribing(0, gaps_ms);
+            let mut done_ms = 0_u64;
+            for gap in &gaps {
+                tracker.cancel.check()?;
+                let from = usize::try_from(gap.start_ms * rate / 1_000).unwrap_or(usize::MAX).min(samples.len());
+                let to = usize::try_from(gap.end_ms * rate / 1_000).unwrap_or(usize::MAX).min(samples.len());
+                // Progress (and cancel) inside the stretch: a single 40-minute stretch is common.
+                let cancel_flag = tracker.cancel.clone();
+                let base = done_ms;
+                let segs = {
+                    let tr = &tracker;
+                    let mut report = |ms: u64| tr.transcribing(base + ms, gaps_ms);
+                    crate::audio::importer::transcribe_samples_range(
+                        samples[from..to].to_vec(),
+                        gap.start_ms,
+                        engine.as_mut(),
+                        vad_path.as_deref(),
+                        &options,
+                        &VadConfig::default(),
+                        Some(&cancel_flag),
+                        Some(&mut report),
+                    )?
+                };
+                let rows: Vec<NewSegmentInput> = segs
+                    .into_iter()
+                    .map(|s| NewSegmentInput {
+                        speaker_label: s.speaker_label,
+                        channel: "mixed".to_string(),
+                        start_ms: s.start_ms,
+                        end_ms: s.end_ms,
+                        text: s.text,
+                        confidence: None,
+                    })
+                    .collect();
+                {
+                    let mut db = db_arc
+                        .lock()
+                        .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+                    added += db.fill_gap(gap.id, &rows)?;
+                }
+                done += 1;
+                done_ms += gap.end_ms.saturating_sub(gap.start_ms);
+                tracker.transcribing(done_ms, gaps_ms);
+            }
+            if let Some(speed) = tracker.measured_speed(gaps_ms) {
+                let mut book = crate::jobs::SpeedBook::load(&speeds);
+                book.record(&key, speed);
+                book.save(&speeds);
+            }
+            Ok(())
+        };
+        let outcome = run();
+        match &outcome {
+            Ok(()) => tracker.finished(None, &format!("{added} fragmentos añadidos.")),
+            Err(err) => tracker.failed(&err.to_string()),
         }
-        let _ = emit_app.emit(
-            "session:retranscribe-progress",
-            RetranscribeProgressEvent {
-                session_id: sid.clone(),
-                status: "completed".to_string(),
-                message: format!("{added} fragmentos añadidos."),
-            },
-        );
-        Ok(GapTranscriptionResult { gaps_done: done, segments_added: added, gaps_left: total - done })
+        // A cancelled run keeps the stretches already done: report them, not an error.
+        if outcome.is_err() && tracker.cancel.is_cancelled() && done > 0 {
+            return Ok(GapTranscriptionResult { gaps_done: done, segments_added: added, gaps_left: total - done });
+        }
+        outcome.map(|()| GapTranscriptionResult { gaps_done: done, segments_added: added, gaps_left: total - done })
     })
     .await
-    .map_err(|err| AppError::Stt(format!("No se pudieron transcribir los tramos pendientes ({err}).")))?
+    .map_err(|err| AppError::Stt(format!("No se pudieron transcribir los tramos pendientes ({err}).")));
+    jobs.remove(&job_for_cleanup);
+    result?
+}
+
+/// Forecast for the stretches still without text.
+#[tauri::command]
+pub async fn forecast_gaps(
+    state: State<'_, AppState>,
+    session_id: String,
+    model_id: String,
+) -> Result<RetranscribeForecast, AppError> {
+    let (_, engine) = resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)?;
+    let gpu = should_use_gpu(&state)?;
+    let key = crate::jobs::speed_key(&model_id, engine.as_hardware_label(), gpu);
+    let learned = crate::jobs::SpeedBook::load(&crate::jobs::speeds_path(&state.app_data_dir)).get(&key);
+    let ms: u64 = {
+        let db = state.db.lock().map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+        db.list_gaps(&session_id)?.iter().map(|g| g.end_ms.saturating_sub(g.start_ms)).sum()
+    };
+    let speed = learned.unwrap_or_else(|| crate::jobs::default_speed(gpu));
+    Ok(RetranscribeForecast {
+        audio_ms: Some(ms),
+        // Decoding the whole audio comes first, whatever the size of the stretches.
+        estimate_ms: Some(crate::jobs::estimate_ms(ms, speed) + 3_000),
+        estimate_is_learned: learned.is_some(),
+    })
 }
 
 #[tauri::command]
@@ -550,6 +608,10 @@ pub struct ImportOptions {
     pub use_vad: Option<bool>,
     #[serde(default)]
     pub enable_diarization: Option<bool>,
+    /// Put the audio and its transcript on this existing session instead of a new one
+    /// (a session created by hand, or one that only had a Teams transcript).
+    #[serde(default)]
+    pub target_session_id: Option<String>,
 }
 
 /// Forecast shown in the import dialog before anything starts.
@@ -684,6 +746,20 @@ pub async fn import_and_transcribe_media(
     let model_id = options.model_id.clone();
     let folder_id = options.folder_id.clone();
     let tag_ids = options.tag_ids.clone();
+    let target = options.target_session_id.clone().filter(|s| !s.trim().is_empty());
+    if let Some(t) = target.as_deref() {
+        if state.live_pipeline.is_busy(t) {
+            return Err(AppError::Stt("Esta sesión se está grabando. Espera a que termine.".to_string()));
+        }
+        // Checked now (not after minutes of work) so a missing session fails fast.
+        let db = db_arc.lock().map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+        let s = db.get_session_summary(t)?;
+        if s.audio_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()) {
+            return Err(AppError::Audio(
+                "Esta sesión ya tiene audio. Para transcribirlo de nuevo usa «Volver a transcribir».".to_string(),
+            ));
+        }
+    }
     let app_for_job = app.clone();
 
     let outcome = tokio::task::spawn_blocking(move || {
@@ -732,6 +808,58 @@ pub async fn import_and_transcribe_media(
             let mut db = db_arc
                 .lock()
                 .map_err(|_| AppError::Database("No se pudo acceder a SQLite.".to_string()))?;
+            if let Some(target_id) = target.as_deref() {
+                // An existing session: its text (if any, e.g. from Teams) is kept as a
+                // supporting transcript, and the new one from the audio becomes the main one.
+                let new_segments: Vec<NewSegmentInput> = result
+                    .segments
+                    .iter()
+                    .map(|seg| NewSegmentInput {
+                        speaker_label: seg.speaker_label.clone(),
+                        channel: "imported".to_string(),
+                        start_ms: seg.start_ms,
+                        end_ms: seg.end_ms,
+                        text: seg.text.clone(),
+                        confidence: None,
+                    })
+                    .collect();
+                // One step: the old text kept as support, the new one in, the audio linked.
+                db.all_or_nothing(|db| {
+                let current = db.list_segments(target_id)?;
+                if !current.is_empty() {
+                    let old: Vec<crate::transcripts::parse::ParsedLine> = current
+                        .iter()
+                        .map(|s| crate::transcripts::parse::ParsedLine {
+                            speaker: s.speaker_label.clone(),
+                            start_ms: Some(s.start_ms),
+                            end_ms: Some(s.end_ms),
+                            text: s.text.clone(),
+                        })
+                        .collect();
+                    db.insert_session_transcript(&crate::db::transcripts::NewTranscript {
+                        session_id: target_id,
+                        title: "Transcripción anterior (sin audio)",
+                        source: "previous",
+                        file_name: None,
+                        lines: &old,
+                        has_times: true,
+                    })?;
+                }
+                db.replace_session_segments(target_id, &new_segments, &model_id, model_engine.as_hardware_label(), &transcribe_options.language)?;
+                if let Some(path) = result.audio_path.as_deref() {
+                    db.set_audio_path(target_id, path)?;
+                }
+                db.finalize_session_now(target_id, Some(result.duration_ms), None)
+                })
+                .inspect_err(|_| {
+                    // Nothing was linked: the audio just written must not stay behind.
+                    if let Some(p) = result.audio_path.as_deref() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                })?;
+                result.session_id = Some(target_id.to_string());
+                return Ok(result);
+            }
             let session = db.create_session(&CreateSessionInput {
                 title: title.clone(),
                 capture_mode: "imported".to_string(),
@@ -779,15 +907,6 @@ pub async fn import_and_transcribe_media(
 #[tauri::command]
 pub fn cancel_job(state: State<'_, AppState>, job_id: String) -> bool {
     state.jobs.cancel(&job_id)
-}
-
-/// Progress of filling the untranscribed gaps of a session.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RetranscribeProgressEvent {
-    pub session_id: String,
-    pub status: String,
-    pub message: String,
 }
 
 /// Forecast for transcribing a saved session again.

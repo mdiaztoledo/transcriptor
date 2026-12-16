@@ -112,12 +112,6 @@ export interface MaintenanceReport {
   emptySessions: number;
 }
 
-export interface RetranscribeProgressEvent {
-  sessionId: string;
-  status: "running" | "completed" | "error" | string;
-  message: string;
-}
-
 export interface SearchFilters {
   folderId?: string | null;
   tagId?: string | null;
@@ -147,6 +141,8 @@ export interface DocumentSearchHit {
   documentTitle: string;
   snippet: string;
   score: number;
+  /** "document" (minutes, summaries…) or "transcript" (a supporting transcript). */
+  kind?: "document" | "transcript";
 }
 
 export type ExportFormat = "markdown" | "txt" | "json" | "srt" | "vtt";

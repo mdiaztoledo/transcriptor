@@ -180,6 +180,30 @@ pub fn shutdown_app(app: &AppHandle) {
     });
 }
 
+/// Floating mode: the subtitles window with the controls, the main window out of the
+/// way in the tray. Must run off the UI thread (it may create the overlay).
+pub fn enter_overlay_mode(app: &AppHandle) -> Result<(), AppError> {
+    match app.get_webview_window(OVERLAY_WINDOW_LABEL) {
+        Some(win) => {
+            let _ = win.show();
+        }
+        None => {
+            toggle_overlay_window(app)?;
+        }
+    }
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
+/// Back to the normal window: the main window in front, the overlay closed.
+pub fn enter_main_mode(app: &AppHandle) -> Result<(), AppError> {
+    show_main_window(app)?;
+    hide_overlay_window(app);
+    Ok(())
+}
+
 /// Hides the overlay if it exists (never creates it).
 pub fn hide_overlay_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(OVERLAY_WINDOW_LABEL) {
@@ -211,6 +235,14 @@ pub fn setup_system_tray(app: &tauri::App) -> Result<(), AppError> {
         None::<&str>,
     )
     .map_err(|err| AppError::Internal(format!("Error creando menú tray ({err}).")))?;
+    let mode_item = MenuItem::with_id(
+        app,
+        "tray_switch_mode",
+        "Cambiar entre ventana principal y flotante",
+        true,
+        None::<&str>,
+    )
+    .map_err(|err| AppError::Internal(format!("Error creando menú tray ({err}).")))?;
     let toggle_rec_item = MenuItem::with_id(
         app,
         "tray_toggle_recording",
@@ -226,7 +258,7 @@ pub fn setup_system_tray(app: &tauri::App) -> Result<(), AppError> {
 
     let menu = Menu::with_items(
         app,
-        &[&open_item, &overlay_item, &toggle_rec_item, &sep, &quit_item],
+        &[&open_item, &overlay_item, &mode_item, &toggle_rec_item, &sep, &quit_item],
     )
     .map_err(|err| AppError::Internal(format!("Error ensamblando menú tray ({err}).")))?;
 
@@ -237,10 +269,23 @@ pub fn setup_system_tray(app: &tauri::App) -> Result<(), AppError> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray_open" => {
-                let _ = show_main_window(app);
+                let _ = enter_main_mode(app);
             }
             "tray_overlay" => {
                 toggle_overlay_window_detached(app);
+            }
+            "tray_switch_mode" => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let main_visible = handle
+                        .get_webview_window(MAIN_WINDOW_LABEL)
+                        .and_then(|w| w.is_visible().ok())
+                        .unwrap_or(false);
+                    let result = if main_visible { enter_overlay_mode(&handle) } else { enter_main_mode(&handle) };
+                    if let Err(err) = result {
+                        warn!(error = %err, "No se pudo cambiar de ventana");
+                    }
+                });
             }
             "tray_toggle_recording" => {
                 let _ = app.emit(
@@ -265,7 +310,8 @@ pub fn setup_system_tray(app: &tauri::App) -> Result<(), AppError> {
                 ..
             } = event
             {
-                let _ = show_main_window(tray.app_handle());
+                // Back to the normal window; the floating one closes (switching modes).
+                let _ = enter_main_mode(tray.app_handle());
             }
         })
         .build(app)

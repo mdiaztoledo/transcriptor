@@ -293,7 +293,7 @@ impl Database {
     ) -> Result<usize, AppError> {
         self.ensure_session_exists_pub(session_id)?;
         let now = Utc::now().to_rfc3339();
-        let tx = self.conn_mut().transaction()?;
+        let tx = self.conn_mut().savepoint()?; // savepoint: may run inside a larger all-or-nothing step
         tx.execute(
             "DELETE FROM chunk_embeddings WHERE chunk_id IN (SELECT id FROM chunks WHERE session_id = ?1)",
             params![session_id],

@@ -3,13 +3,17 @@ import { FileAudio, X } from "lucide-react";
 import { forecastImports, getAppSettings, type ImportForecast } from "../../lib/tauri";
 import { formatBytes, formatDuration } from "../../lib/format";
 import { useJobsStore } from "../../stores/useJobsStore";
-import { useLibraryStore } from "../../stores/useLibraryStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import { useModelsStore } from "../../stores/useModelsStore";
+import { LANGUAGE_OPTIONS } from "../../lib/format";
 import { Banner, Field, Modal, Spinner } from "../ui/primitives";
 import { JobProgressBar } from "../ui/JobProgressBar";
 import { TagChoice } from "../ui/TagChoice";
+import { FolderChoice } from "../ui/FolderChoice";
 
 type Keep = "optimised" | "original" | "none";
+
+export const MEDIA_EXTENSIONS = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "mp4", "mov", "mkv", "webm", "3gp", "wma"];
 
 function stem(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path;
@@ -27,17 +31,19 @@ export function ImportDialog({
   transcribe,
   vadInstalled,
   diarizationReady,
+  targetSession,
   onClose,
 }: {
   files: string[];
   transcribe: boolean;
   vadInstalled: boolean;
   diarizationReady: boolean;
+  /** Add the audio to this existing session instead of creating one. */
+  targetSession?: { id: string; title: string; hasText: boolean };
   /** Called with the ids of the sessions created (possibly none). */
   onClose: (created: string[]) => void;
 }) {
   const live = useLiveTranscriptStore();
-  const folders = useLibraryStore((s) => s.folders);
   const jobs = useJobsStore((s) => s.jobs);
   const [titles, setTitles] = useState<string[]>(() => files.map(stem));
   const [folderId, setFolderId] = useState<string | null>(null);
@@ -47,6 +53,21 @@ export function ImportDialog({
   const [forecastFailed, setForecastFailed] = useState(false);
   const [formatLabel, setFormatLabel] = useState("");
   const running = live.importingMedia;
+  const models = useModelsStore((s) => s.models);
+  const sttModels = useMemo(
+    () => models.filter((m) => m.installed && (m.engine === "whisperCpp" || m.engine === "sherpaOnnx") && !m.id.startsWith("diarization-")),
+    [models]
+  );
+  useEffect(() => {
+    if (models.length === 0) void useModelsStore.getState().loadCatalog();
+  }, [models.length]);
+  // A model that is not installed (or none chosen yet) falls back to the first one.
+  useEffect(() => {
+    if (transcribe && sttModels.length > 0 && !sttModels.some((m) => m.id === live.selectedModelId)) {
+      live.setSelectedModelId(sttModels[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transcribe, sttModels]);
 
   useEffect(() => {
     void getAppSettings()
@@ -93,6 +114,7 @@ export function ImportDialog({
       folderId,
       tagIds,
       keepAudio: transcribe ? keep : keep === "original" ? "original" : "optimised",
+      targetSessionId: targetSession?.id ?? null,
     });
     onClose(created);
   };
@@ -102,7 +124,7 @@ export function ImportDialog({
       <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <FileAudio className="h-4 w-4" />
-          {transcribe ? "Importar y transcribir" : "Importar solo el audio"}
+          {targetSession ? `Añadir audio a «${targetSession.title}»` : transcribe ? "Importar y transcribir" : "Importar solo el audio"}
           <span className="font-normal text-zinc-500">
             · {files.length} {files.length === 1 ? "archivo" : "archivos"}
           </span>
@@ -113,7 +135,13 @@ export function ImportDialog({
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
-        <section className="space-y-1.5">
+        {targetSession && (
+          <Banner tone="info">
+            El audio se guarda en esta sesión y se transcribe.
+            {targetSession.hasText && " El texto que ya tiene (por ejemplo, el de Teams) se conserva en «Transcripciones» y podrás compararlo con el nuevo."}
+          </Banner>
+        )}
+        <section className={`space-y-1.5 ${targetSession ? "hidden" : ""}`}>
           <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">Nombre de cada sesión</p>
           <ul className="space-y-1.5">
             {files.map((f, i) => {
@@ -146,21 +174,38 @@ export function ImportDialog({
           </ul>
         </section>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={`grid gap-3 sm:grid-cols-2 ${targetSession ? "hidden" : ""}`}>
           <Field label="Guardar en">
-            <select className="input" value={folderId ?? ""} disabled={running} onChange={(e) => setFolderId(e.target.value || null)}>
-              <option value="">Sin carpeta</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
+            <FolderChoice value={folderId} onChange={setFolderId} disabled={running} />
           </Field>
           <Field label="Etiquetas">
             <TagChoice value={tagIds} onChange={setTagIds} disabled={running} />
           </Field>
         </div>
+
+        {transcribe && (
+          <div className="grid gap-3 sm:grid-cols-[1fr_10rem]">
+            <Field label="Modelo de transcripción">
+              <select className="input" value={live.selectedModelId} disabled={running} onChange={(e) => live.setSelectedModelId(e.target.value)}>
+                {sttModels.length === 0 && <option value="">Ningún modelo instalado</option>}
+                {sttModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Idioma">
+              <select className="input" value={live.language} disabled={running} onChange={(e) => live.setLanguage(e.target.value)}>
+                {LANGUAGE_OPTIONS.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
 
         <fieldset className="space-y-1.5" disabled={running}>
           <legend className="mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300">Qué hacer con el audio</legend>

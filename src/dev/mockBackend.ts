@@ -41,6 +41,10 @@ const segments = lines.map(([channel, speakerLabel, text], i) => ({
   id: i + 1, sessionId: "s1", speakerLabel, channel, startMs: i * 14_000 + 2000, endMs: i * 14_000 + 13_000, text, confidence: 0.9, isEdited: i === 2,
 }));
 
+const mockTranscripts = [
+  { id: "tr1", sessionId: "s1", title: "Transcripción de Teams", source: "teams", fileName: "reunion.vtt", wordCount: 118, hasTimes: true, speakers: ["Ana López", "Luis Pérez"], useInAi: true, createdAt: iso(30), updatedAt: iso(30) },
+];
+
 const live = {
   active: false, paused: false, transcriptionPaused: false, micMuted: false, sessionId: null as string | null, elapsedMs: 0, modelId: null, engineId: null,
   language: "es", diarizationActive: false, segmentsCount: 0, avgLatencyMs: 0,
@@ -140,6 +144,53 @@ export function installMockBackend() {
       case "adopt_orphan_audio":
       case "remove_sessions_audio_to_trash":
         return { done: (a.paths as unknown[] | undefined)?.length ?? (a.sessionIds as unknown[] | undefined)?.length ?? 0, failed: 0, bytes: 58_100_000 };
+      case "forecast_gaps":
+        return { audioMs: 420_000, estimateMs: 61_000, estimateIsLearned: true };
+      case "set_audio_levels_enabled":
+      case "enter_overlay_mode":
+      case "enter_main_mode":
+        return null;
+      case "create_folder": {
+        const f = { id: `f${folders.length + 1}`, name: String(a.name), parentId: null, color: null, vocabularyPrompt: null, createdAt: iso(0), updatedAt: iso(0), sessionCount: 0 };
+        folders.push(f);
+        return f;
+      }
+      case "preview_transcript_text":
+      case "preview_transcript_file": {
+        const sample = [
+          { speaker: "Ana López", startMs: 3000, endMs: 9000, text: "Buenos días a todos. Empezamos con el estado del roadmap del primer trimestre." },
+          { speaker: "Luis Pérez", startMs: 16000, endMs: 27000, text: "Por nuestra parte la migración a la nueva base de datos está casi terminada." },
+        ];
+        return { fileName: a.path ? String(a.path).split(/[\\/]/).pop() : null, source: a.path ? "teams" : "pasted", parsed: { format: "vtt", lines: sample, hasTimes: true, speakers: ["Ana López", "Luis Pérez"], words: 26 }, sample, durationMs: 27000, warnings: [] };
+      }
+      case "add_session_transcript":
+        return { ...mockTranscripts[0], id: `tr${Date.now()}` };
+      case "create_manual_session":
+        return sessions[0];
+      case "list_session_transcripts":
+        return mockTranscripts;
+      case "get_session_transcript":
+        return { ...mockTranscripts[0], lines: [{ speaker: "Ana López", startMs: 2000, endMs: 13000, text: "Buenos días a todos. Empezamos con el estado del roadmap del primer trimestre." }] };
+      case "update_session_transcript":
+      case "delete_session_transcript":
+        return null;
+      case "promote_session_transcript":
+        return 6;
+      case "compare_session_transcript":
+        return {
+          transcriptId: a.transcriptId, fingerprint: "abc", similarity: 0.91, primaryWords: 120, supportWords: 118, relevant: 2,
+          supportHasSpeakers: true, fragmentsWithSpeaker: 5,
+          speakers: [{ from: "", to: "Luis Pérez", share: 1, fragments: 3 }, { from: "Yo", to: "Ana López", share: 1, fragments: 2 }],
+          differences: [
+            { id: 0, kind: "replace", primaryText: "roadmap", supportText: "road map", contextBefore: "Empezamos con el estado del", contextAfter: "del primer trimestre.", startMs: 2000, primarySpeaker: "Yo", supportSpeaker: "Ana López", minor: false, block: false },
+            { id: 1, kind: "replace", primaryText: "Laura", supportText: "Lorena", contextBefore: "Bien. Entonces", contextAfter: "se encarga de la validación", startMs: 44000, primarySpeaker: "Yo", supportSpeaker: "Ana López", minor: false, block: false },
+            { id: 2, kind: "insert", primaryText: "", supportText: "eh", contextBefore: "De acuerdo.", contextAfter: "Otra cosa:", startMs: 58000, primarySpeaker: "", supportSpeaker: "Luis Pérez", minor: true, block: false },
+          ],
+        };
+      case "review_transcript_differences":
+        return { verdicts: [{ id: 1, choice: "support", reason: "Lorena aparece en el vocabulario de la carpeta" }, { id: 0, choice: "primary", reason: "«roadmap» es el término habitual" }], summary: "La IA ha revisado 2 diferencias: propone tomar 1 de la transcripción de apoyo, corregir 0 a mano y mantener 1 como están.", model: "llama3.1:8b", reviewed: 2 };
+      case "apply_transcript_merge":
+        return { textsChanged: 1, speakersChanged: a.useSpeakers ? 5 : 0 };
       case "forecast_imports":
         return ((a.filePaths as string[]) ?? []).map((p, i) => ({
           filePath: p, fileName: p.split(/[\\/]/).pop(), sizeBytes: 48_000_000 + i * 1_000_000,

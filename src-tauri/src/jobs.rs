@@ -39,6 +39,10 @@ pub enum JobPhase {
 pub enum JobKind {
     Import,
     Retranscribe,
+    /// Transcribing the stretches left without text.
+    Gaps,
+    /// Comparing transcripts with the AI.
+    Review,
 }
 
 /// Snapshot sent to the UI on every change (`job:progress`).
@@ -281,6 +285,21 @@ impl JobTracker {
     pub fn measured_speed(&self, speech_ms: u64) -> Option<f32> {
         let secs = self.transcribe_started?.elapsed().as_secs_f32();
         (secs >= 2.0 && speech_ms > 0).then(|| (speech_ms as f32 / 1_000.0) / secs)
+    }
+
+    /// A step-based job (AI review, say): `done` of `total` steps, with its own message.
+    /// Time left comes from the average time per step so far.
+    pub fn step(&self, done: usize, total: usize, message: &str) {
+        let total = total.max(1);
+        let ratio = (done as f32 / total as f32).clamp(0.0, 1.0);
+        let mut p = self.base(JobPhase::Analysing, 0.05 + 0.9 * ratio, message);
+        let elapsed = self.elapsed_ms();
+        if done > 0 && elapsed >= 2_000 {
+            p.remaining_ms = Some(elapsed / done as u64 * (total - done.min(total)) as u64);
+        } else {
+            p.remaining_ms = self.prior_speed.map(|per_step_s| (per_step_s * 1000.0) as u64 * total as u64);
+        }
+        self.publish(p);
     }
 
     pub fn saving(&self) {

@@ -67,6 +67,12 @@ pub async fn stop_audio_capture(
         })?
 }
 
+/// The level bars are shown (true) or hidden (false). Hidden, no level is computed or sent.
+#[tauri::command]
+pub fn set_audio_levels_enabled(state: State<'_, AppState>, enabled: bool) {
+    state.audio.set_levels_enabled(enabled);
+}
+
 #[tauri::command]
 pub fn get_audio_status(state: State<'_, AppState>) -> AudioCaptureStatus {
     state.audio.status()

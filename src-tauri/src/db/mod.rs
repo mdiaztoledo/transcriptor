@@ -5,6 +5,7 @@ pub mod rag;
 pub mod search;
 pub mod sessions;
 pub mod settings;
+pub mod transcripts;
 
 use std::path::Path;
 use std::sync::Once;
