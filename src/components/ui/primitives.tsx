@@ -119,14 +119,21 @@ export function Field({
   hint,
   children,
   className = "",
+  group = false,
 }: {
   label: string;
   hint?: ReactNode;
   children: ReactNode;
   className?: string;
+  /**
+   * The content is a custom picker with its own buttons and inputs: a <label> around
+   * it would send every click to its first control, so a plain group is used.
+   */
+  group?: boolean;
 }) {
+  const Tag = group ? "div" : "label";
   return (
-    <label className={`block ${className}`}>
+    <Tag className={`block ${className}`} {...(group ? { role: "group", "aria-label": label } : {})}>
       <span className="field-label">{label}</span>
       {children}
       {hint && (
@@ -134,7 +141,7 @@ export function Field({
           {hint}
         </span>
       )}
-    </label>
+    </Tag>
   );
 }
 

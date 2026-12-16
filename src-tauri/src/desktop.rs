@@ -180,6 +180,40 @@ pub fn shutdown_app(app: &AppHandle) {
     });
 }
 
+/// Size of the floating window with the subtitles, to restore it after the compact bar.
+static OVERLAY_FULL_SIZE: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+const OVERLAY_COMPACT: (f64, f64) = (348.0, 52.0);
+const OVERLAY_FULL_DEFAULT: (f64, f64) = (560.0, 150.0);
+
+/// Two layouts for the floating window: a small bar of controls when the live text is
+/// hidden, the full subtitles window when it is shown. The full size the user chose
+/// is remembered.
+pub fn set_overlay_compact(app: &AppHandle, compact: bool) -> Result<(), AppError> {
+    let Some(win) = app.get_webview_window(OVERLAY_WINDOW_LABEL) else {
+        return Ok(());
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let current = win.inner_size().ok().map(|s| (f64::from(s.width) / scale, f64::from(s.height) / scale));
+    let map_err = |e: tauri::Error| AppError::Internal(format!("No se pudo cambiar el tamaño de la ventana flotante ({e})."));
+    if compact {
+        // Remember the full size only when it really is the full layout.
+        if let (Some((w, h)), Ok(mut saved)) = (current, OVERLAY_FULL_SIZE.lock()) {
+            if h > OVERLAY_COMPACT.1 + 20.0 {
+                *saved = Some((w, h));
+            }
+        }
+        win.set_min_size(Some(tauri::LogicalSize::new(OVERLAY_COMPACT.0, OVERLAY_COMPACT.1))).map_err(map_err)?;
+        win.set_size(tauri::LogicalSize::new(OVERLAY_COMPACT.0, OVERLAY_COMPACT.1)).map_err(map_err)?;
+        win.set_resizable(false).map_err(map_err)?;
+    } else {
+        let (w, h) = OVERLAY_FULL_SIZE.lock().ok().and_then(|g| *g).unwrap_or(OVERLAY_FULL_DEFAULT);
+        win.set_resizable(true).map_err(map_err)?;
+        win.set_min_size(Some(tauri::LogicalSize::new(320.0, 96.0))).map_err(map_err)?;
+        win.set_size(tauri::LogicalSize::new(w, h)).map_err(map_err)?;
+    }
+    Ok(())
+}
+
 /// Floating mode: the subtitles window with the controls, the main window out of the
 /// way in the tray. Must run off the UI thread (it may create the overlay).
 pub fn enter_overlay_mode(app: &AppHandle) -> Result<(), AppError> {

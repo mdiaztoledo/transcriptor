@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileAudio, X } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { FileAudio, Plus, X } from "lucide-react";
 import { forecastImports, getAppSettings, type ImportForecast } from "../../lib/tauri";
 import { formatBytes, formatDuration } from "../../lib/format";
 import { useJobsStore } from "../../stores/useJobsStore";
@@ -27,15 +28,16 @@ function stem(path: string): string {
  * it shows the real progress and lets the user cancel.
  */
 export function ImportDialog({
-  files,
-  transcribe,
+  files: initialFiles,
+  transcribe: initialTranscribe = true,
   vadInstalled,
   diarizationReady,
   targetSession,
   onClose,
 }: {
   files: string[];
-  transcribe: boolean;
+  /** What is selected at first; the user can change it in the dialog. */
+  transcribe?: boolean;
   vadInstalled: boolean;
   diarizationReady: boolean;
   /** Add the audio to this existing session instead of creating one. */
@@ -45,7 +47,9 @@ export function ImportDialog({
 }) {
   const live = useLiveTranscriptStore();
   const jobs = useJobsStore((s) => s.jobs);
-  const [titles, setTitles] = useState<string[]>(() => files.map(stem));
+  const [files, setFiles] = useState<string[]>(initialFiles);
+  const [titles, setTitles] = useState<string[]>(() => initialFiles.map(stem));
+  const [transcribe, setTranscribe] = useState(initialTranscribe || Boolean(targetSession));
   const [folderId, setFolderId] = useState<string | null>(null);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [keep, setKeep] = useState<Keep>("optimised");
@@ -102,6 +106,19 @@ export function ImportDialog({
   // Whole batch: finished files plus the share of the current one.
   const overall = queue ? (queue.done + (currentJob?.fraction ?? 0)) / queue.total : 0;
 
+  const addFiles = async () => {
+    const picked = await open({
+      multiple: true,
+      directory: false,
+      title: "Añadir archivos de audio o vídeo",
+      filters: [{ name: "Audio y vídeo", extensions: MEDIA_EXTENSIONS }],
+    });
+    const more = (Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : []).filter((p) => !files.includes(p));
+    if (more.length === 0) return;
+    setFiles((fs) => [...fs, ...more]);
+    setTitles((ts) => [...ts, ...more.map(stem)]);
+  };
+
   const start = async () => {
     const created = await live.runBatchImport({
       items: files.map((filePath, i) => ({ filePath, title: titles[i] ?? "" })),
@@ -120,11 +137,11 @@ export function ImportDialog({
   };
 
   return (
-    <Modal label={transcribe ? "Importar y transcribir" : "Importar audio"} busy={running} onClose={() => onClose([])} className="max-w-2xl">
+    <Modal label="Importar audio o vídeo" busy={running} onClose={() => onClose([])} className="max-w-2xl">
       <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <FileAudio className="h-4 w-4" />
-          {targetSession ? `Añadir audio a «${targetSession.title}»` : transcribe ? "Importar y transcribir" : "Importar solo el audio"}
+          {targetSession ? `Añadir audio a «${targetSession.title}»` : "Importar audio o vídeo"}
           <span className="font-normal text-zinc-500">
             · {files.length} {files.length === 1 ? "archivo" : "archivos"}
           </span>
@@ -135,6 +152,45 @@ export function ImportDialog({
       </div>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        {!targetSession && (
+          <fieldset className="space-y-1.5" disabled={running}>
+            <legend className="mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300">Qué hacer</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  [true, "Importar y transcribir", "Se transcribe ahora con el modelo elegido."],
+                  [false, "Solo importar el audio", "Rápido. Lo transcribes cuando quieras desde la Biblioteca."],
+                ] as [boolean, string, string][]
+              ).map(([value, label, hint]) => (
+                <label
+                  key={label}
+                  className={`flex cursor-pointer items-start gap-2 rounded-md border p-2 text-xs ${
+                    transcribe === value ? "border-accent-400 bg-accent-50 dark:border-accent-700 dark:bg-accent-500/10" : "border-zinc-200 dark:border-zinc-700"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="import-mode"
+                    className="mt-0.5"
+                    checked={transcribe === value}
+                    disabled={value && sttModels.length === 0}
+                    onChange={() => {
+                      setTranscribe(value);
+                      if (!value && keep === "none") setKeep("optimised");
+                    }}
+                  />
+                  <span>
+                    <span className="font-medium">{label}</span>
+                    <span className="block text-[11px] text-zinc-500">
+                      {value && sttModels.length === 0 ? "Descarga un modelo de transcripción en Modelos." : hint}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+
         {targetSession && (
           <Banner tone="info">
             El audio se guarda en esta sesión y se transcribe.
@@ -147,7 +203,7 @@ export function ImportDialog({
             {files.map((f, i) => {
               const info = forecast?.find((x) => x.filePath === f.trim()) ?? forecast?.[i];
               return (
-                <li key={f} className="grid grid-cols-[1fr_auto] items-center gap-2">
+                <li key={f} className="grid grid-cols-[1fr_auto_auto] items-center gap-2">
                   <div className="min-w-0">
                     <input
                       className="input h-8 w-full"
@@ -168,20 +224,39 @@ export function ImportDialog({
                       </>
                     ) : null}
                   </div>
+                  <button
+                    type="button"
+                    className="icon-btn h-6 w-6"
+                    disabled={running || files.length === 1}
+                    onClick={() => {
+                      setFiles((fs) => fs.filter((_, j) => j !== i));
+                      setTitles((ts) => ts.filter((_, j) => j !== i));
+                    }}
+                    title="Quitar de la lista"
+                    aria-label={`Quitar ${f.split(/[\\/]/).pop()}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </li>
               );
             })}
           </ul>
+          {!running && !targetSession && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void addFiles()}>
+              <Plus className="h-3.5 w-3.5" /> Añadir más archivos
+            </button>
+          )}
         </section>
 
         <div className={`grid gap-3 sm:grid-cols-2 ${targetSession ? "hidden" : ""}`}>
-          <Field label="Guardar en">
+          <Field label="Guardar en" group>
             <FolderChoice value={folderId} onChange={setFolderId} disabled={running} />
           </Field>
-          <Field label="Etiquetas">
+          <Field label="Etiquetas" group>
             <TagChoice value={tagIds} onChange={setTagIds} disabled={running} />
           </Field>
         </div>
+
 
         {transcribe && (
           <div className="grid gap-3 sm:grid-cols-[1fr_10rem]">
@@ -287,7 +362,7 @@ export function ImportDialog({
               Cerrar
             </button>
             <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={transcribe && !live.selectedModelId}>
-              {transcribe ? "Importar y transcribir" : "Importar"}
+              {transcribe ? `Importar y transcribir${files.length > 1 ? ` (${files.length})` : ""}` : `Importar${files.length > 1 ? ` (${files.length})` : ""}`}
             </button>
           </>
         )}

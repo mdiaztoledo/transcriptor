@@ -96,6 +96,12 @@ pub async fn enter_overlay_mode(app: AppHandle) -> Result<(), AppError> {
     desktop::enter_overlay_mode(&app)
 }
 
+/// Compact (controls only) or full (with subtitles) layout of the floating window.
+#[tauri::command]
+pub async fn set_overlay_compact(app: AppHandle, compact: bool) -> Result<(), AppError> {
+    desktop::set_overlay_compact(&app, compact)
+}
+
 /// Main window back in front; the floating window is closed.
 #[tauri::command]
 pub async fn enter_main_mode(app: AppHandle) -> Result<(), AppError> {

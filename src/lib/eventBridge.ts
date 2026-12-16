@@ -71,6 +71,8 @@ export function useNativeEventBridge() {
     // (or resumes) computing provisional text at once.
     let lastWanted = wantsLiveText(usePerformanceStore.getState());
     const unsubPerf = usePerformanceStore.subscribe((s) => {
+      // The floating window follows these preferences (it cannot read them by itself).
+      void emit("prefs:performance", { performanceMode: s.performanceMode, liveText: s.liveText }).catch(() => {});
       const wanted = wantsLiveText(s);
       if (wanted === lastWanted) return;
       lastWanted = wanted;

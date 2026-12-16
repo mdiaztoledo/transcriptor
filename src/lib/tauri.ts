@@ -1185,6 +1185,8 @@ export async function getAudioStorageStats(): Promise<AudioRetentionReport> {
 export const enterOverlayMode = () => invoke<void>("enter_overlay_mode");
 /** Main window back in front; the floating window closes. */
 export const enterMainMode = () => invoke<void>("enter_main_mode");
+/** Floating window as a small bar of controls (true) or with the subtitles (false). */
+export const setOverlayCompact = (compact: boolean) => invoke<void>("set_overlay_compact", { compact });
 
 /**
  * Asks the main window (it has the devices, model and folder chosen) to act on the

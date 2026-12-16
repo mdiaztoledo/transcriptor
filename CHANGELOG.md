@@ -1,5 +1,19 @@
 # Cambios
 
+## 0.9.2
+
+- **Ojo para mostrar u ocultar la transcripción en tiempo real** en la cabecera de la transcripción de Grabar y en
+  la ventana flotante. Las dos ventanas van siempre a la par, y ocultarla también ahorra el trabajo del modelo.
+- **Ventana flotante compacta**: con el texto oculto (o en modo rendimiento) la ventana flotante se convierte en
+  una pequeña botonera con botones más grandes: grabar/detener, tiempo y estado, pausar, parar la transcripción,
+  silenciar, marcador, mostrar el texto, volver a la ventana principal y cerrar. Al volver a mostrar el texto
+  recupera su tamaño.
+- **Un solo botón «Importar audio o vídeo…»**: dentro eliges si se transcribe ahora o solo se guarda el audio,
+  además del modelo, el idioma, el nombre, la carpeta, las etiquetas y qué hacer con el audio. Se pueden añadir
+  o quitar archivos desde la propia ventana.
+- **Grabar**: el desplegable de carpeta ya no desborda ni desplaza la columna, y el selector de etiquetas es el
+  mismo que el de la Biblioteca («+ etiqueta», con buscar y crear).
+
 ## 0.9.1
 
 Rendimiento para equipos justos.

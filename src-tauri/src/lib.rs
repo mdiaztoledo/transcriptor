@@ -55,7 +55,7 @@ use crate::commands::rag::{
 };
 use crate::commands::settings::{
     change_storage_location, get_app_settings, get_audio_storage_stats, get_storage_locations,
-    hide_overlay_window, enter_overlay_mode, enter_main_mode, restart_app, run_audio_retention_now, save_app_settings,
+    hide_overlay_window, enter_overlay_mode, enter_main_mode, set_overlay_compact, restart_app, run_audio_retention_now, save_app_settings,
     show_main_window, toggle_overlay_window,
 };
 use crate::commands::stt::{
@@ -415,6 +415,7 @@ pub fn run() {
             hide_overlay_window,
             enter_overlay_mode,
             enter_main_mode,
+            set_overlay_compact,
             show_main_window,
             get_storage_locations,
             change_storage_location,

@@ -80,7 +80,7 @@ export function RecorderView() {
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const wantsLive = usePerformanceStore(wantsLiveText);
   /** Files picked and waiting for the user to confirm how to import them. */
-  const [importing, setImporting] = useState<{ files: string[]; transcribe: boolean } | null>(null);
+  const [importing, setImporting] = useState<string[] | null>(null);
   const openModels = useAppStore((s) => s.openModels);
   const [gdprVisible, setGdprVisible] = useState(false);
 
@@ -139,17 +139,16 @@ export function RecorderView() {
 
   const error = audio.error || live.error;
 
-  /** Picks one or more files; each becomes a session (transcribed now or audio only). */
-  const importFiles = async (transcribe: boolean) => {
+  /** Picks one or more files; what to do with them is chosen in the dialog. */
+  const importFiles = async () => {
     const picked = await open({
       multiple: true,
       directory: false,
-      title: transcribe ? "Elegir archivos para importar y transcribir" : "Elegir archivos para importar (solo audio)",
+      title: "Elegir archivos de audio o vídeo para importar",
       filters: [{ name: "Audio y vídeo", extensions: MEDIA_EXTENSIONS }],
     });
     const files = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
-    if (files.length === 0 || (transcribe && !live.selectedModelId)) return;
-    setImporting({ files, transcribe });
+    if (files.length > 0) setImporting(files);
   };
 
   const finishImport = async (created: string[]) => {
@@ -367,12 +366,12 @@ export function RecorderView() {
                 ))}
               </select>
             </Field>
-            <Field label="Guardar en">
-              <FolderChoice value={live.folderId} onChange={live.setFolderId} disabled={locked} />
+            <Field label="Guardar en" group>
+              <FolderChoice value={live.folderId} onChange={live.setFolderId} disabled={locked} align="right" />
             </Field>
           </div>
 
-          <Field label="Etiquetas" hint="Por defecto, ninguna. Solo para esta grabación.">
+          <Field label="Etiquetas" group hint="Por defecto, ninguna. Solo para esta grabación.">
             <TagChoice value={live.tagIds} onChange={live.setTagIds} disabled={locked} />
           </Field>
 
@@ -489,36 +488,23 @@ export function RecorderView() {
         </div>
 
         <div className="shrink-0 space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
-          {
-            <>
-              <button
-                type="button"
-                onClick={() => void importFiles(true)}
-                disabled={locked || live.importingMedia || sttModels.length === 0}
-                className="btn w-full"
-                title="Uno o varios archivos de audio o vídeo; cada uno se guarda como sesión y se transcribe con el modelo y el idioma elegidos arriba"
-              >
-                <FileAudio className="h-3.5 w-3.5" />
-                Importar y transcribir…
-              </button>
-              <button
-                type="button"
-                onClick={() => void importFiles(false)}
-                disabled={locked || live.importingMedia}
-                className="btn btn-ghost btn-sm w-full"
-                title="Guarda los archivos como sesiones sin transcribir (rápido). Podrás transcribirlos después desde la Biblioteca."
-              >
-                Importar solo el audio…
-              </button>
-            </>
-          }
+          <button
+            type="button"
+            onClick={() => void importFiles()}
+            disabled={locked || live.importingMedia}
+            className="btn w-full"
+            title="Uno o varios archivos de audio o vídeo. En la ventana siguiente eliges si se transcriben ahora o solo se guarda el audio, el nombre, la carpeta, las etiquetas y qué hacer con el audio."
+          >
+            <FileAudio className="h-3.5 w-3.5" />
+            Importar audio o vídeo…
+          </button>
         </div>
       </aside>
 
       {importing && (
         <ImportDialog
-          files={importing.files}
-          transcribe={importing.transcribe}
+          files={importing}
+          transcribe={sttModels.length > 0}
           vadInstalled={vadInstalled}
           diarizationReady={diarizationReady}
           onClose={(created) => void finishImport(created)}

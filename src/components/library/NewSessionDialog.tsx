@@ -89,10 +89,10 @@ export function NewSessionDialog({ onClose }: { onClose: () => void }) {
           </Field>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Carpeta">
+          <Field label="Carpeta" group>
             <FolderChoice value={folderId} onChange={setFolderId} disabled={busy} />
           </Field>
-          <Field label="Etiquetas">
+          <Field label="Etiquetas" group>
             <TagChoice value={tagIds} onChange={setTagIds} disabled={busy} />
           </Field>
         </div>

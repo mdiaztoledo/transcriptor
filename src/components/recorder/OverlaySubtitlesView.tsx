@@ -1,6 +1,6 @@
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, Captions, CaptionsOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
+import { BookmarkPlus, Eye, EyeOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
 import {
   addLiveQuickBookmark,
   enterMainMode,
@@ -13,6 +13,7 @@ import {
   onTranscriptFinal,
   onTranscriptPartial,
   sendLiveCommand,
+  setOverlayCompact,
 } from "../../lib/tauri";
 import { subscribeAll } from "../../lib/eventBridge";
 import { formatShortClock } from "../../lib/format";
@@ -42,13 +43,20 @@ export function OverlaySubtitlesView() {
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const showText = usePerformanceStore(wantsLiveText);
 
-  // Preferences changed in the main window (it writes localStorage).
+  // Preferences changed in the main window: it says so with an event (and also writes
+  // localStorage, read on start).
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "transcriptor.performance") void usePerformanceStore.persist.rehydrate();
     };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    const unlisten = subscribeAll([
+      listen<{ performanceMode: boolean; liveText: boolean }>("prefs:performance", (ev) => usePerformanceStore.setState(ev.payload)),
+    ]);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      unlisten();
+    };
   }, []);
 
   // Text events are only listened to while the text is shown: hidden, nothing is
@@ -157,6 +165,13 @@ export function OverlaySubtitlesView() {
   };
 
   const recordOnly = status.engineId === "solo-audio";
+
+  // Without live text the window shrinks to a bar of controls; with it, it grows back.
+  const compact = !showText;
+  useEffect(() => {
+    void setOverlayCompact(compact).catch(() => {});
+  }, [compact]);
+
   const iconBtn =
     "inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40";
   const stateLabel = !status.active
@@ -168,6 +183,25 @@ export function OverlaySubtitlesView() {
         : status.transcriptionPaused
           ? "Grabando · sin transcribir"
           : "Transcribiendo";
+
+  if (compact) {
+    return (
+      <CompactBar
+        status={status}
+        elapsed={elapsed}
+        notice={notice}
+        pending={pending}
+        recordOnly={recordOnly}
+        performanceMode={performanceMode}
+        onRecord={toggleRecording}
+        onTranscription={toggleTranscription}
+        onPause={() => void togglePause()}
+        onMute={() => void toggleMicMute()}
+        onBookmark={() => void bookmark()}
+        onShowText={() => void toggleText()}
+      />
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
@@ -243,7 +277,7 @@ export function OverlaySubtitlesView() {
               aria-pressed={showText}
               title={showText ? "Ocultar el texto en vivo (el equipo trabaja menos; se sigue transcribiendo)" : "Mostrar el texto en vivo"}
             >
-              {showText ? <Captions className="h-3.5 w-3.5" /> : <CaptionsOff className="h-3.5 w-3.5" />}
+              {showText ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             </button>
           )}
           <button
@@ -295,6 +329,131 @@ export function OverlaySubtitlesView() {
             ))}
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact floating window: only the controls of the recording, with bigger buttons.
+ * Used while the live text is hidden (and in performance mode).
+ */
+function CompactBar({
+  status,
+  elapsed,
+  notice,
+  pending,
+  recordOnly,
+  performanceMode,
+  onRecord,
+  onTranscription,
+  onPause,
+  onMute,
+  onBookmark,
+  onShowText,
+}: {
+  status: ReturnType<typeof useLiveTranscriptStore.getState>["status"];
+  elapsed: number;
+  notice: string | null;
+  pending: "rec" | "stt" | null;
+  recordOnly: boolean;
+  performanceMode: boolean;
+  onRecord: () => void;
+  onTranscription: () => void;
+  onPause: () => void;
+  onMute: () => void;
+  onBookmark: () => void;
+  onShowText: () => void;
+}) {
+  const btn =
+    "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40";
+  const active = status.active;
+  return (
+    <div data-tauri-drag-region className="flex h-screen w-screen cursor-move items-center gap-1 overflow-hidden bg-zinc-950 px-1.5 text-zinc-100">
+      <button
+        type="button"
+        onClick={onRecord}
+        disabled={pending === "rec"}
+        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg disabled:opacity-50 ${
+          active ? "bg-red-600 text-white hover:bg-red-500" : "bg-white/10 hover:bg-white/20"
+        }`}
+        title={active ? "Detener la grabación (se guarda en la Biblioteca)" : "Empezar a grabar con lo elegido en la ventana principal"}
+        aria-label={active ? "Detener" : "Grabar"}
+      >
+        {active ? <Square className="h-4 w-4 fill-current" /> : <span className="h-3.5 w-3.5 rounded-full bg-red-500" />}
+      </button>
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 flex-col justify-center px-1 leading-tight">
+        <span data-tauri-drag-region className="timestamp text-[15px] font-semibold tabular-nums">
+          {active ? formatShortClock(elapsed) : "--:--"}
+        </span>
+        <span data-tauri-drag-region className="truncate text-[10px] text-zinc-400">
+          {notice ??
+            (!active
+              ? "Sin grabación"
+              : status.paused
+                ? "En pausa"
+                : recordOnly
+                  ? "Grabando"
+                  : status.transcriptionPaused
+                    ? "Sin transcribir"
+                    : "Transcribiendo")}
+        </span>
+      </div>
+      {active && (
+        <>
+          <button type="button" className={btn} onClick={onPause} title={status.paused ? "Reanudar" : "Pausar (ni graba ni transcribe)"} aria-label={status.paused ? "Reanudar" : "Pausar"}>
+            {status.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+          </button>
+          {!recordOnly && (
+            <button
+              type="button"
+              className={`${btn} ${status.transcriptionPaused ? "bg-amber-500/20 text-amber-200" : ""}`}
+              onClick={onTranscription}
+              disabled={pending === "stt"}
+              title={status.transcriptionPaused ? "Reanudar la transcripción" : "Parar la transcripción (el audio se sigue grabando)"}
+              aria-label={status.transcriptionPaused ? "Reanudar transcripción" : "Parar transcripción"}
+            >
+              <FileText className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${btn} ${status.micMuted ? "text-red-400" : ""}`}
+            onClick={onMute}
+            title={status.micMuted ? "Reactivar micrófono" : "Silenciar micrófono"}
+            aria-label={status.micMuted ? "Reactivar micrófono" : "Silenciar micrófono"}
+          >
+            {status.micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+          </button>
+          <button type="button" className={btn} onClick={onBookmark} title="Añadir marcador" aria-label="Añadir marcador">
+            <BookmarkPlus className="h-4 w-4" />
+          </button>
+        </>
+      )}
+      {!performanceMode && !(active && recordOnly) && (
+        <button type="button" className={btn} onClick={onShowText} title="Mostrar el texto en vivo (la ventana se amplía)" aria-label="Mostrar el texto en vivo">
+          <EyeOff className="h-4 w-4" />
+        </button>
+      )}
+      <div className="flex shrink-0 flex-col">
+        <button
+          type="button"
+          className="inline-flex h-4.5 w-6 items-center justify-center rounded text-zinc-500 hover:bg-white/10 hover:text-white"
+          onClick={() => void enterMainMode()}
+          title="Volver a la ventana principal"
+          aria-label="Volver a la ventana principal"
+        >
+          <Maximize2 className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          className="inline-flex h-4.5 w-6 items-center justify-center rounded text-zinc-500 hover:bg-white/10 hover:text-white"
+          onClick={() => void hideOverlayWindow()}
+          title="Cerrar la ventana flotante"
+          aria-label="Cerrar la ventana flotante"
+        >
+          <X className="h-3 w-3" />
+        </button>
       </div>
     </div>
   );

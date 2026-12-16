@@ -15,6 +15,7 @@ export function FolderChoice({
   placeholder = "Sin carpeta",
   /** Shown as the first option instead of «Sin carpeta» (e.g. «Mover a…» in a batch bar). */
   title,
+  align = "left",
 }: {
   value: string | null;
   onChange: (folderId: string | null) => void;
@@ -22,6 +23,8 @@ export function FolderChoice({
   size?: "sm" | "md";
   placeholder?: string;
   title?: string;
+  /** Which edge the list lines up with: "right" for pickers at the right of a column. */
+  align?: "left" | "right";
 }) {
   const { folders, createFolderQuick } = useLibraryStore();
   const [open, setOpen] = useState(false);
@@ -72,7 +75,11 @@ export function FolderChoice({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
       </button>
       {open && (
-        <div className="absolute left-0 z-40 mt-1 w-64 rounded-md border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+        <div
+          className={`absolute z-40 mt-1 w-56 max-w-[calc(100vw-1rem)] rounded-md border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 ${
+            align === "right" ? "right-0" : "left-0"
+          }`}
+        >
           <input
             autoFocus
             className="input h-7 w-full text-xs"
