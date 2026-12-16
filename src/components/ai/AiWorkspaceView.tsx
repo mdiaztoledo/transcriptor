@@ -11,7 +11,7 @@ import {
   FileText,
   Languages,
   Search,
-  FolderOpen,
+  Library,
   PlugZap,
   Send,
   Sparkles,
@@ -402,7 +402,7 @@ function SessionAssistant() {
               setActiveSection("library");
             }}
           >
-            <FolderOpen className="h-3.5 w-3.5" />
+            <Library className="h-3.5 w-3.5" />
             Ver transcripción
           </button>
         )}

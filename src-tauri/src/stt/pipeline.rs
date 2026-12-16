@@ -1695,6 +1695,12 @@ fn run_stt_inference_thread(
             .map(|s| s.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
+        // A preview with more words than the audio could hold is a loop of the model:
+        // it is dropped (the final text replaces previews anyway), never shown.
+        if !job.is_final && !crate::stt::fits_in_audio(&combined_text, job.end_ms.saturating_sub(job.start_ms)) {
+            warn!(words = combined_text.split_whitespace().count(), audio_ms = job.end_ms.saturating_sub(job.start_ms), "Borrador descartado: más texto del que cabe en el audio");
+            continue;
+        }
 
         if !job.is_final {
             let speaker_label = labels.base_label(job.channel);

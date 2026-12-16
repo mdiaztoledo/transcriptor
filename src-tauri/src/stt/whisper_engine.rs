@@ -14,6 +14,11 @@ use crate::stt::{
 };
 
 /// Local Whisper inference engine backed by `whisper-rs` (`whisper.cpp`).
+/// Tests only: leaves the model's own output alone (no token cap, no filter), to see
+/// what it does by itself.
+#[cfg(test)]
+pub(crate) static RAW_OUTPUT_FOR_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct WhisperEngine {
     ctx: Option<WhisperContext>,
     /// Inference state kept between calls: creating one allocates the whole compute
@@ -135,6 +140,17 @@ impl SttEngine for WhisperEngine {
             // the audio actually present (whisper pads every window to 30 s).
             params.set_single_segment(true);
             params.set_temperature_inc(0.0);
+            // With so little audio and no temperature fallback Whisper can fall into a
+            // loop and repeat a short phrase dozens of times. Speech is never denser than
+            // ~8 tokens a second, so that is also the most a preview may produce.
+            let secs = samples_16k.len() as f32 / 16_000.0;
+            #[cfg(test)]
+            let capped = !RAW_OUTPUT_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(test))]
+            let capped = true;
+            if capped {
+                params.set_max_tokens(((secs * 8.0).ceil() as i32 + 8).clamp(12, 200));
+            }
             let frames = i32::try_from(samples_16k.len() / 320).unwrap_or(1_500) + 64;
             params.set_audio_ctx(((frames + 63) / 64 * 64).clamp(256, 1_500));
         }
@@ -181,7 +197,15 @@ impl SttEngine for WhisperEngine {
                 .to_str_lossy()
                 .map_err(|err| AppError::Stt(format!("Error leyendo segmento Whisper ({err}).")))?;
 
-            if let Some(cleaned) = clean_and_filter_segment(&raw_text) {
+            #[cfg(test)]
+            let cleaned = if RAW_OUTPUT_FOR_TESTS.load(std::sync::atomic::Ordering::Relaxed) {
+                Some(raw_text.trim().to_string()).filter(|t| !t.is_empty())
+            } else {
+                clean_and_filter_segment(&raw_text)
+            };
+            #[cfg(not(test))]
+            let cleaned = clean_and_filter_segment(&raw_text);
+            if let Some(cleaned) = cleaned {
                 let start_ms = offset_ms.saturating_add(start_rel_ms);
                 let end_ms = offset_ms.saturating_add(end_rel_ms).max(start_ms + 1);
                 segments.push(TranscriptSegment {
@@ -469,5 +493,90 @@ mod bench {
                 segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ")
             );
         }
+    }
+
+    /// Preview-sized audio (0.3 to 1.5 s, what a live draft sees) on a real model: counts
+    /// the loops the model produces by itself, and checks none reaches the screen with
+    /// the fix. Run manually:
+    /// `WHISPER_LOOP_MODEL=<ggml-*.bin> cargo test --release --lib short_audio_loops -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs WHISPER_LOOP_MODEL"]
+    fn short_audio_loops() {
+        use std::sync::atomic::Ordering;
+        let Ok(model) = std::env::var("WHISPER_LOOP_MODEL") else { return };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let speech = load_wav_as_16k_mono(&fixture).expect("fixture");
+        let mut engine = WhisperEngine::new();
+        engine.load_model(Path::new(&model), false).expect("model");
+        let options = TranscribeOptions { use_gpu: false, preview: true, language: "es".into(), ..TranscribeOptions::default() };
+
+        // Slices of speech, speech with silence around it, and noise: what a draft can see.
+        let mut inputs: Vec<(String, Vec<f32>)> = Vec::new();
+        let mut seed = 12_345_u32;
+        let mut noise = |n: usize, amp: f32| -> Vec<f32> {
+            (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 8) as f32 / 8_388_608.0 - 1.0) * amp
+                })
+                .collect()
+        };
+        for ms in [300_usize, 450, 600, 800, 1_000, 1_200, 1_500] {
+            let n = ms * 16;
+            let mut at = 0;
+            while at + n <= speech.len() {
+                inputs.push((format!("voz {ms} ms @{at}"), speech[at..at + n].to_vec()));
+                at += n + 8_000;
+            }
+            inputs.push((format!("ruido {ms} ms"), noise(n, 0.02)));
+            let mut padded = vec![0.0; n / 2];
+            padded.extend_from_slice(&speech[8_000..8_000 + n / 2]);
+            padded.extend(vec![0.0; n / 2]);
+            inputs.push((format!("voz con silencio {ms} ms"), padded));
+        }
+
+        let mut run = |raw: bool| -> Vec<(String, u64, String)> {
+            RAW_OUTPUT_FOR_TESTS.store(raw, Ordering::Relaxed);
+            inputs
+                .iter()
+                .map(|(name, a)| {
+                    let ms = a.len() as u64 / 16;
+                    let text = engine
+                        .transcribe_segment(a, 0, &options)
+                        .expect("run")
+                        .iter()
+                        .map(|s| s.text.clone())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    (name.clone(), ms, text)
+                })
+                .collect()
+        };
+        let is_loop = |text: &str, ms: u64| {
+            let w: Vec<&str> = text.split_whitespace().collect();
+            crate::stt::collapse_repeated_phrase_for_tests(&w).is_some() || !crate::stt::fits_in_audio(text, ms)
+        };
+
+        let raw = run(true);
+        let fixed = run(false);
+        RAW_OUTPUT_FOR_TESTS.store(false, Ordering::Relaxed);
+        // What reaches the screen: the same gate the pipeline applies to a draft.
+        let raw_loops: Vec<_> = raw.iter().filter(|(_, ms, t)| is_loop(t, *ms)).collect();
+        let fixed_shown: Vec<_> = fixed.iter().filter(|(_, ms, t)| crate::stt::fits_in_audio(t, *ms)).collect();
+        let fixed_loops: Vec<_> = fixed_shown.iter().filter(|(_, ms, t)| is_loop(t, *ms)).cloned().collect();
+        let dropped = fixed.len() - fixed_shown.len();
+        println!(
+            "{} entradas cortas. Bucles del modelo sin arreglo: {}. Con arreglo, en pantalla: {} (descartados por el filtro: {dropped}).",
+            inputs.len(),
+            raw_loops.len(),
+            fixed_loops.len()
+        );
+        for (name, _, t) in raw_loops.iter().take(5) {
+            println!("  sin arreglo · {name}: {}", t.chars().take(110).collect::<String>());
+        }
+        for (name, _, t) in fixed_loops.iter().take(5) {
+            println!("  CON arreglo · {name}: {}", t.chars().take(110).collect::<String>());
+        }
+        assert!(fixed_loops.is_empty(), "a loop reached the output with the fix");
     }
 }

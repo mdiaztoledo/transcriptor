@@ -1,5 +1,15 @@
 # Cambios
 
+## 0.9.4
+
+- **Corregido: los borradores en directo a veces repetían una palabra o frase corta decenas de veces** durante un
+  momento (con dos palabras monosílabas, por ejemplo) y luego se corregían. El modelo entraba en bucle con
+  fragmentos de audio muy cortos. Ahora se corta el bucle al generarse, se quitan las repeticiones de frases
+  cortas y un borrador con más palabras de las que caben en su audio se descarta. La transcripción guardada no
+  cambia. Medido con el modelo real: de 68 fragmentos cortos, el modelo grande produjo 2 bucles; con el arreglo
+  ninguno llega a pantalla.
+- **Asistente IA**: el botón «Ver transcripción» usa el icono de la Biblioteca.
+
 ## 0.9.3
 
 - **Tres modos para el texto al grabar**, en la cabecera de la transcripción, en la ventana flotante y en las
