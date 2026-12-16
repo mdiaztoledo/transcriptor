@@ -5,13 +5,13 @@ import {
   Check,
   Copy,
   Eraser,
-  Eye,
   MessageSquareText,
   StickyNote,
 } from "lucide-react";
 import { formatClock, formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
-import { usePerformanceStore } from "../../stores/usePerformanceStore";
+import { effectiveTextMode, usePerformanceStore } from "../../stores/usePerformanceStore";
+import { TextModeSwitch } from "./TextModeSwitch";
 import type { LiveFinalEvent, LivePartialEvent } from "../../types";
 import { EmptyState, useStickToBottom } from "../ui/primitives";
 
@@ -40,6 +40,7 @@ const SegmentLine = memo(function SegmentLine({ seg }: { seg: LiveFinalEvent }) 
 
 export function LiveTranscriptPane() {
   const status = useLiveTranscriptStore((s) => s.status);
+  const textMode = usePerformanceStore(effectiveTextMode);
   const partials = useLiveTranscriptStore((s) => s.partials);
   const segments = useLiveTranscriptStore((s) => s.segments);
   const gaps = useLiveTranscriptStore((s) => s.gaps);
@@ -116,15 +117,7 @@ export function LiveTranscriptPane() {
           )}
         </div>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => usePerformanceStore.getState().setLiveText(false)}
-            className="icon-btn"
-            title="Ocultar la transcripción en tiempo real (se sigue transcribiendo; el equipo trabaja menos). También en la ventana flotante."
-            aria-label="Ocultar la transcripción en tiempo real"
-          >
-            <Eye className="h-4 w-4" />
-          </button>
+          <TextModeSwitch value={textMode} onChange={(m) => usePerformanceStore.getState().setTextMode(m)} iconsOnly />
           <button
             type="button"
             onClick={() => void copyAll()}

@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
-import { Check, Copy, Database, Download, Edit3, MessageSquarePlus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
-import { formatTauriError, saveLibraryConversation } from "../../lib/tauri";
+import { Database, Edit3, MessageSquarePlus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
 import { useAiStore } from "../../stores/useAiStore";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
@@ -11,6 +9,7 @@ import type { EmbeddingProviderKind, RagCitation } from "../../types";
 import { EmptyState, Field, Spinner, StoreMessages, useStickToBottom } from "../ui/primitives";
 import { AiModelSelect, ChatComposer } from "./AiWorkspaceView";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ChatExportMenu, CopyMessageButton } from "./ChatExport";
 
 const PROVIDER_DEFAULTS: Record<EmbeddingProviderKind, { url: string; model: string }> = {
   ollama: { url: "http://localhost:11434", model: "bge-m3" },
@@ -148,7 +147,6 @@ export function GlobalRagPanel() {
     newConversation,
     renameConversation,
     removeConversation,
-    exportConversation,
     loadInitial,
     updateFilters,
     resetFilters,
@@ -162,36 +160,9 @@ export function GlobalRagPanel() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const busy = Boolean(activeRequestId);
 
-  const copyConversation = async () => {
-    if (!activeConversationId) return;
-    const md = await exportConversation(activeConversationId);
-    if (!md) return;
-    try {
-      await navigator.clipboard.writeText(md);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setExportMsg("No se pudo usar el portapapeles.");
-    }
-  };
-
-  const saveConversation = async () => {
-    const conv = conversations.find((c) => c.id === activeConversationId);
-    if (!conv) return;
-    const safe = conv.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "consulta";
-    const path = await save({ title: "Guardar la consulta", defaultPath: `${safe}.md`, filters: [{ name: "Markdown", extensions: ["md"] }] });
-    if (!path) return;
-    try {
-      const saved = await saveLibraryConversation(conv.id, path);
-      setExportMsg(`Guardada en ${saved}`);
-    } catch (err) {
-      setExportMsg(formatTauriError(err));
-    }
-  };
   const { ref } = useStickToBottom<HTMLDivElement>(`${messages.length}:${streamingText.length}`);
 
   useEffect(() => {
@@ -363,12 +334,16 @@ export function GlobalRagPanel() {
             {reindexing ? <Spinner /> : <RefreshCw className="h-3.5 w-3.5" />}
             {reindexing ? "Indexando…" : notIndexed ? "Indexar biblioteca" : "Reindexar"}
           </button>
-          <button type="button" className="icon-btn" title="Copiar la consulta (Markdown)" disabled={!active || messages.length === 0} onClick={() => void copyConversation()}>
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-          </button>
-          <button type="button" className="icon-btn" title="Guardar la consulta como archivo" disabled={!active || messages.length === 0} onClick={() => void saveConversation()}>
-            <Download className="h-3.5 w-3.5" />
-          </button>
+          <ChatExportMenu
+            title={active?.title ?? "Consulta"}
+            disabled={!active || messages.length === 0}
+            lines={messages.map((m) => ({
+              role: m.role,
+              content: m.content,
+              createdAt: m.createdAt,
+              sources: m.citations.length ? Array.from(new Set(m.citations.map((c) => c.citationTag))) : undefined,
+            }))}
+          />
           <button type="button" className="icon-btn" title="Vaciar esta consulta" disabled={messages.length === 0 || busy} onClick={() => void clearGlobalHistory()}>
             <X className="h-3.5 w-3.5" />
           </button>
@@ -405,7 +380,10 @@ export function GlobalRagPanel() {
                     {m.content}
                   </div>
                 ) : (
-                  <div key={m.id} className="rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                  <div key={m.id} className="group relative rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="absolute top-1.5 right-1.5">
+                      <CopyMessageButton content={m.content} />
+                    </div>
                     <MarkdownRenderer content={m.content} onNavigateCitation={openCitationByTitle} hideTimestamps={!showTimestamps} />
                     {m.citations.length > 0 && (
                       <div className="mt-2.5 flex flex-wrap gap-1 border-t border-zinc-100 pt-2 dark:border-zinc-800">

@@ -1,5 +1,23 @@
 # Cambios
 
+## 0.9.3
+
+- **Tres modos para el texto al grabar**, en la cabecera de la transcripción, en la ventana flotante y en las
+  opciones avanzadas: **En directo** (el texto aparece mientras se habla), **Frases** (cada frase aparece
+  entera al terminarla) y **Oculto**. «Frases» casi no da trabajo al equipo, porque el modelo deja de calcular
+  borradores, y sigue mostrando el texto. Las dos ventanas van a la par, y con «Oculto» la flotante pasa a
+  botonera.
+- **El asistente inicial elige el modo según el equipo**: «En directo» si la gráfica va sobrada, «Frases» en un
+  equipo normal (lo habitual) y «Oculto» solo en equipos muy justos. Se puede cambiar en cualquier momento.
+- **Un solo «Importar desde archivo…»** en Grabar: eliges audio, vídeo o transcripción (Teams, Zoom, VTT,
+  Word, SRT, TXT o Markdown), y cada uno abre sus propias opciones. Con una transcripción se crea la sesión con
+  su texto, y el nombre y la duración salen del archivo.
+- **Copiar y exportar el chat**: cada respuesta de la IA (en la Biblioteca y en el chat de cada sesión) tiene
+  su botón de copiar, y la conversación entera se puede guardar o copiar en Markdown, texto o JSON, igual que
+  los documentos.
+- La barra lateral muestra el **número de versión** en lugar del logo y el nombre, que ya están en la barra
+  de título.
+
 ## 0.9.2
 
 - **Ojo para mostrar u ocultar la transcripción en tiempo real** en la cabecera de la transcripción de Grabar y en

@@ -20,7 +20,14 @@ function localNow(): string {
  * transcript of another tool (Teams…), or empty; audio can be added later from the
  * session itself («Añadir audio»).
  */
-export function NewSessionDialog({ onClose }: { onClose: () => void }) {
+export function NewSessionDialog({
+  onClose,
+  fromTranscript = false,
+}: {
+  onClose: () => void;
+  /** Opened from «Importar desde archivo → Transcripción»: the transcript is the point. */
+  fromTranscript?: boolean;
+}) {
   const { collection, refreshList, selectSession } = useLibraryStore();
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState(localNow());
@@ -57,11 +64,11 @@ export function NewSessionDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal label="Nueva sesión" busy={busy} onClose={onClose} className="max-w-xl">
+    <Modal label={fromTranscript ? "Importar transcripción" : "Nueva sesión"} busy={busy} onClose={onClose} className="max-w-xl">
       <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <CalendarPlus className="h-4 w-4" /> Nueva sesión
-          <span className="font-normal text-zinc-500">· una reunión que no se grabó aquí</span>
+          <CalendarPlus className="h-4 w-4" /> {fromTranscript ? "Importar transcripción" : "Nueva sesión"}
+          <span className="font-normal text-zinc-500">· {fromTranscript ? "crea una sesión con su texto" : "una reunión que no se grabó aquí"}</span>
         </h2>
         <button type="button" className="icon-btn" onClick={onClose} disabled={busy} title="Cerrar">
           <X className="h-4 w-4" />
@@ -96,11 +103,23 @@ export function NewSessionDialog({ onClose }: { onClose: () => void }) {
             <TagChoice value={tagIds} onChange={setTagIds} disabled={busy} />
           </Field>
         </div>
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" className="checkbox" checked={withTranscript} onChange={(e) => setWithTranscript(e.target.checked)} disabled={busy} />
-          Añadir ya la transcripción (de Teams u otra herramienta)
-        </label>
-        {withTranscript && <TranscriptSourcePicker onChange={(i) => setInput(i)} disabled={busy} />}
+        {!fromTranscript && (
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" className="checkbox" checked={withTranscript} onChange={(e) => setWithTranscript(e.target.checked)} disabled={busy} />
+            Añadir ya la transcripción (de Teams u otra herramienta)
+          </label>
+        )}
+        {withTranscript && (
+          <TranscriptSourcePicker
+            onChange={(i, p) => {
+              setInput(i);
+              // Name and length from the transcript, when the user has not set them.
+              if (p?.fileName && !title.trim()) setTitle(p.fileName.replace(/\.[^.]+$/, ""));
+              if (p?.durationMs && !durationMin) setDurationMin(String(Math.round(p.durationMs / 60_000)));
+            }}
+            disabled={busy}
+          />
+        )}
         <p className="text-[11px] text-zinc-500">
           Después podrás añadirle el audio (y transcribirlo) u otras transcripciones desde la propia sesión.
         </p>
@@ -112,7 +131,7 @@ export function NewSessionDialog({ onClose }: { onClose: () => void }) {
         </button>
         <button type="button" className="btn btn-primary" onClick={() => void create()} disabled={busy || (withTranscript && !input)}>
           {busy && <Spinner />}
-          Crear sesión
+          {fromTranscript ? "Importar" : "Crear sesión"}
         </button>
       </div>
     </Modal>

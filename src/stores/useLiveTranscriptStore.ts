@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { uiStorage } from "../lib/persist";
 import { newJobId, useJobsStore } from "./useJobsStore";
-import { usePerformanceStore, wantsLiveText } from "./usePerformanceStore";
+import { usePerformanceStore, wantsDrafts } from "./usePerformanceStore";
 import {
   addLiveQuickBookmark,
   cancelJob,
@@ -203,6 +203,9 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
 
       applyPartial: (ev) =>
         set((state) => {
+          // Drafts are only wanted in «live» mode; one still in flight when the mode
+          // changed is not drawn.
+          if (!wantsDrafts(usePerformanceStore.getState())) return state;
           // Lines from a previous session that is still finishing belong in the Library,
           // not in the live view of the recording now in progress.
           if (ev.sessionId && state.status.sessionId && ev.sessionId !== state.status.sessionId) return state;
@@ -256,7 +259,7 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
             tagIds: state.tagIds,
             saveAudio: state.recordOnly || state.saveAudio,
             recordOnly: state.recordOnly,
-            livePreview: wantsLiveText(usePerformanceStore.getState()),
+            livePreview: wantsDrafts(usePerformanceStore.getState()),
           });
           set({ status, toggling: false });
         } catch (err) {

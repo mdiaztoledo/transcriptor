@@ -7,7 +7,7 @@ import {
   onAppShortcut,
   onAudioDeviceEvent,
   onAudioEcho,
-  onLivePreview,
+  onTextMode,
   setLivePreview,
   onAudioSilence,
   onJobProgress,
@@ -19,7 +19,7 @@ import {
 import { useAiStore } from "../stores/useAiStore";
 import { useAudioStore } from "../stores/useAudioStore";
 import { useJobsStore } from "../stores/useJobsStore";
-import { usePerformanceStore, wantsLiveText } from "../stores/usePerformanceStore";
+import { usePerformanceStore, wantsDrafts } from "../stores/usePerformanceStore";
 import { useLiveTranscriptStore } from "../stores/useLiveTranscriptStore";
 import { useModelsStore } from "../stores/useModelsStore";
 import { useRagStore } from "../stores/useRagStore";
@@ -69,11 +69,11 @@ export function useNativeEventBridge() {
 
     // Performance mode or the live text switch changed: a recording in progress stops
     // (or resumes) computing provisional text at once.
-    let lastWanted = wantsLiveText(usePerformanceStore.getState());
+    let lastWanted = wantsDrafts(usePerformanceStore.getState());
     const unsubPerf = usePerformanceStore.subscribe((s) => {
       // The floating window follows these preferences (it cannot read them by itself).
-      void emit("prefs:performance", { performanceMode: s.performanceMode, liveText: s.liveText }).catch(() => {});
-      const wanted = wantsLiveText(s);
+      void emit("prefs:performance", { performanceMode: s.performanceMode, textMode: s.textMode }).catch(() => {});
+      const wanted = wantsDrafts(s);
       if (wanted === lastWanted) return;
       lastWanted = wanted;
       const st = useLiveTranscriptStore.getState();
@@ -107,10 +107,10 @@ export function useNativeEventBridge() {
         ai.handleStreamError(ev);
         rag.handleStreamError(ev);
       }),
-      onLivePreview((on) => {
-        // The floating window switched the live text: follow it here too.
+      onTextMode((mode) => {
+        // The floating window changed how the text is shown: follow it here too.
         const p = usePerformanceStore.getState();
-        if (!p.performanceMode && p.liveText !== on) p.setLiveText(on);
+        if (!p.performanceMode && p.textMode !== mode) p.setTextMode(mode);
       }),
       onAppShortcut((ev) => {
         const store = useLiveTranscriptStore.getState();

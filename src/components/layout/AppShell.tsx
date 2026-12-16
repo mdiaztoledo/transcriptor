@@ -146,10 +146,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         <div className={`mb-3 flex h-9 items-center ${navCollapsed ? "justify-center" : "justify-between pl-2"}`}>
           {!navCollapsed && (
-            <div className="flex items-center gap-2">
-              <Logo />
-              <span className="text-[13px] font-semibold tracking-tight">Transcriptor</span>
-            </div>
+            <span className="timestamp text-[12px] font-medium text-zinc-500 dark:text-zinc-400" title={`Transcriptor ${__APP_VERSION__}`}>
+              v{__APP_VERSION__}
+            </span>
           )}
           <button
             type="button"
@@ -247,19 +246,5 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
     </div>
-  );
-}
-
-function Logo() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden>
-      <rect width="24" height="24" rx="6" className="fill-accent-600" />
-      <path
-        d="M6 9.5v5M9 7v10M12 9v6M15 6v12M18 10v4"
-        stroke="white"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
   );
 }

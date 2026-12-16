@@ -6,6 +6,7 @@ import { formatBytes } from "../../lib/format";
 import { useAiStore } from "../../stores/useAiStore";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import { usePerformanceStore } from "../../stores/usePerformanceStore";
 import { useModelsStore } from "../../stores/useModelsStore";
 import { useRagStore } from "../../stores/useRagStore";
 import { Modal, Spinner } from "../ui/primitives";
@@ -102,6 +103,8 @@ export function SetupWizard({ onClose }: { onClose: () => void }) {
     if (installed(plan.transcriptionModelId)) {
       useLiveTranscriptStore.getState().setSelectedModelId(plan.transcriptionModelId);
     }
+    // How the text is shown while recording, chosen for this PC (changeable any time).
+    usePerformanceStore.getState().setTextMode(plan.textMode);
     if (plan.assistantModelId && installed(plan.assistantModelId)) {
       try {
         // Becomes the default only when no assistant is configured yet: it must not
@@ -181,6 +184,12 @@ export function SetupWizard({ onClose }: { onClose: () => void }) {
                 </li>
               ))}
             </ul>
+            <p className="rounded-md bg-zinc-50 px-3 py-2 text-xs text-zinc-600 dark:bg-zinc-950/40 dark:text-zinc-300">
+              <span className="font-medium">
+                Texto al grabar: {plan.textMode === "live" ? "en directo" : plan.textMode === "phrases" ? "frase a frase" : "oculto"}.
+              </span>{" "}
+              {plan.textModeReason}
+            </p>
             {plan.notes.map((n) => (
               <p key={n} className="text-xs text-zinc-600 dark:text-zinc-300">
                 {n}

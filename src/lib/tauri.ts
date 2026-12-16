@@ -897,6 +897,9 @@ export interface SetupPlan {
   downloadBytes: number;
   transcriptionModelId: string;
   assistantModelId: string | null;
+  /** How to show the text while recording on this PC. */
+  textMode: "live" | "phrases" | "off";
+  textModeReason: string;
   notes: string[];
 }
 
@@ -1112,6 +1115,8 @@ export const deleteLibraryConversation = (conversationId: string) =>
   invoke<void>("delete_library_conversation", { conversationId });
 export const exportLibraryConversation = (conversationId: string) =>
   invoke<string>("export_library_conversation", { conversationId });
+/** Writes an exported chat (.md, .txt or .json) to the path chosen in the Save dialog. */
+export const saveChatExport = (destPath: string, content: string) => invoke<string>("save_chat_export", { destPath, content });
 export const saveLibraryConversation = (conversationId: string, destPath: string) =>
   invoke<string>("save_library_conversation", { conversationId, destPath });
 
@@ -1143,10 +1148,11 @@ export function onRagReindexProgress(
 
 // --- Windows 11 Integration: System Tray, Overlay, Shortcuts & Settings ---
 
-/** Provisional text on/off during a recording (both windows are told: `live:preview`). */
+/** Drafts of the phrase in progress on/off during a recording (only the «live» mode wants them). */
 export const setLivePreview = (enabled: boolean) => invoke<LiveSessionStatus>("set_live_preview", { enabled });
-export function onLivePreview(callback: (on: boolean) => void): Promise<UnlistenFn> {
-  return listen<boolean>("live:preview", (ev) => callback(ev.payload));
+/** How the text is shown ("live" | "phrases" | "off") was changed from another window. */
+export function onTextMode(callback: (mode: "live" | "phrases" | "off") => void): Promise<UnlistenFn> {
+  return listen<"live" | "phrases" | "off">("live:text-mode", (ev) => callback(ev.payload));
 }
 
 export async function setLiveMicMuted(

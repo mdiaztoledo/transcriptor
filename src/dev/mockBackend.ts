@@ -300,6 +300,8 @@ export function installMockBackend() {
       case "plan_setup":
         return {
           machineSummary: "AMD Ryzen 9 5900X · 12 núcleos · 32 GB de RAM · gráfica NVIDIA (24 GB)",
+          textMode: "live",
+          textModeReason: "Tu gráfica va sobrada: puedes ver el texto mientras se habla sin que el equipo lo note.",
           items: [
             { modelId: "silero-vad-v5", name: "Silero VAD v5 (Detección de voz)", reason: "Imprescindible: detecta cuándo hay voz.", sizeBytes: 2327524, installed: true },
             { modelId: "whisper-large-v3-turbo-q5", name: "Whisper Large-v3 Turbo Q5", reason: "El mejor equilibrio entre calidad y velocidad para este equipo.", sizeBytes: 574000000, installed: false },

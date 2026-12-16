@@ -5772,7 +5772,7 @@ dependencies = [
 
 [[package]]
 name = "transcriptor"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "async-trait",
  "bzip2 0.5.2",

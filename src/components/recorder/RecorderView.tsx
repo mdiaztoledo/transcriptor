@@ -1,11 +1,9 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppWindow,
   Activity,
   ChevronDown,
-  FileAudio,
   FileText,
   FolderOpen,
   Headphones,
@@ -28,11 +26,12 @@ import type { CaptureMode } from "../../types";
 import { Banner, Field, Segmented, Spinner } from "../ui/primitives";
 import { TagChoice } from "../ui/TagChoice";
 import { FolderChoice } from "../ui/FolderChoice";
-import { ImportDialog, MEDIA_EXTENSIONS } from "./ImportDialog";
+import { ImportFromFileButton } from "./ImportFromFileButton";
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
 import { AudioMeters } from "./AudioMeters";
 import { QuietTranscriptNotice } from "./QuietTranscriptNotice";
-import { usePerformanceStore, wantsLiveText } from "../../stores/usePerformanceStore";
+import { effectiveTextMode, usePerformanceStore } from "../../stores/usePerformanceStore";
+import { TextModeSwitch } from "./TextModeSwitch";
 
 const MODES: { mode: CaptureMode; title: string; hint: string; icon: typeof Mic }[] = [
   { mode: "dual", title: "Reunión", hint: "Tu micrófono + el audio del equipo", icon: Headphones },
@@ -78,9 +77,9 @@ export function RecorderView() {
 
   const [showAdvanced, setShowAdvanced] = useState(false);
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
-  const wantsLive = usePerformanceStore(wantsLiveText);
+  const textMode = usePerformanceStore(effectiveTextMode);
+  const wantsLive = textMode !== "off";
   /** Files picked and waiting for the user to confirm how to import them. */
-  const [importing, setImporting] = useState<string[] | null>(null);
   const openModels = useAppStore((s) => s.openModels);
   const [gdprVisible, setGdprVisible] = useState(false);
 
@@ -139,20 +138,7 @@ export function RecorderView() {
 
   const error = audio.error || live.error;
 
-  /** Picks one or more files; what to do with them is chosen in the dialog. */
-  const importFiles = async () => {
-    const picked = await open({
-      multiple: true,
-      directory: false,
-      title: "Elegir archivos de audio o vídeo para importar",
-      filters: [{ name: "Audio y vídeo", extensions: MEDIA_EXTENSIONS }],
-    });
-    const files = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
-    if (files.length > 0) setImporting(files);
-  };
-
   const finishImport = async (created: string[]) => {
-    setImporting(null);
     await useLibraryStore.getState().refreshList();
     if (created.length > 0) {
       await selectInLibrary(created[created.length - 1]);
@@ -417,23 +403,20 @@ export function RecorderView() {
                   <span>Guardar el audio para poder reproducirlo después</span>
                 </label>
                 {!recordOnly && (
-                  <label className={`flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300 ${performanceMode ? "opacity-50" : ""}`}>
-                    <input
-                      type="checkbox"
-                      className="checkbox mt-0.5"
-                      checked={wantsLive}
-                      disabled={performanceMode}
-                      onChange={(e) => usePerformanceStore.getState().setLiveText(e.target.checked)}
-                    />
-                    <span>
-                      Mostrar el texto mientras se habla
-                      <span className="block text-[11px] text-zinc-500">
-                        {performanceMode
-                          ? "Desactivado por el modo rendimiento."
-                          : "Si lo desactivas, el modelo solo transcribe frases terminadas (sin borradores): va más desahogado. El texto guardado es el mismo. Se puede cambiar durante la grabación."}
-                      </span>
-                    </span>
-                  </label>
+                  <div className={performanceMode ? "opacity-50" : ""}>
+                    <p className="mb-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">Cómo se muestra el texto</p>
+                    <TextModeSwitch value={textMode} onChange={(m) => usePerformanceStore.getState().setTextMode(m)} />
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      {performanceMode
+                        ? "El modo rendimiento oculta el texto."
+                        : textMode === "live"
+                          ? "El texto aparece mientras se habla. Es lo que más trabajo da al equipo."
+                          : textMode === "phrases"
+                            ? "Cada frase aparece entera al terminarla. El modelo no calcula borradores: va mucho más desahogado."
+                            : "No se muestra el texto, pero se transcribe y se guarda igual."}{" "}
+                      El texto guardado es el mismo; se puede cambiar durante la grabación.
+                    </p>
+                  </div>
                 )}
                 <label className="flex items-start gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                   <input
@@ -488,28 +471,17 @@ export function RecorderView() {
         </div>
 
         <div className="shrink-0 space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
-          <button
-            type="button"
-            onClick={() => void importFiles()}
+          <ImportFromFileButton
             disabled={locked || live.importingMedia}
-            className="btn w-full"
-            title="Uno o varios archivos de audio o vídeo. En la ventana siguiente eliges si se transcriben ahora o solo se guarda el audio, el nombre, la carpeta, las etiquetas y qué hacer con el audio."
-          >
-            <FileAudio className="h-3.5 w-3.5" />
-            Importar audio o vídeo…
-          </button>
+            canTranscribe={sttModels.length > 0}
+            vadInstalled={vadInstalled}
+            diarizationReady={diarizationReady}
+            onImported={(created) => void finishImport(created)}
+          />
         </div>
       </aside>
 
-      {importing && (
-        <ImportDialog
-          files={importing}
-          transcribe={sttModels.length > 0}
-          vadInstalled={vadInstalled}
-          diarizationReady={diarizationReady}
-          onClose={(created) => void finishImport(created)}
-        />
-      )}
+
 
       {/* Live column */}
       <div className="flex min-w-0 flex-1 flex-col gap-3 p-3">

@@ -14,7 +14,7 @@ import { FolderChoice } from "../ui/FolderChoice";
 
 type Keep = "optimised" | "original" | "none";
 
-export const MEDIA_EXTENSIONS = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "mp4", "mov", "mkv", "webm", "3gp", "wma"];
+export const MEDIA_EXTENSIONS = ["mp3", "wav", "m4a", "m4b", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf", "wma", "mp4", "mov", "mkv", "webm", "3gp"];
 
 function stem(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path;

@@ -31,6 +31,7 @@ import { FindInPane } from "../ui/FindInPane";
 import { EmptyState, Field, Spinner, StoreMessages, TabBar, ViewHeader, useStickToBottom } from "../ui/primitives";
 import { GlobalRagPanel } from "./GlobalRagPanel";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ChatExportMenu, CopyMessageButton } from "./ChatExport";
 import { PromptTemplatesPanel } from "./PromptTemplatesPanel";
 
 type AiTab = "session" | "global" | "templates";
@@ -514,10 +515,17 @@ function SessionAssistant() {
               <Bot className="h-4 w-4 text-zinc-400" />
               Preguntar sobre esta sesión
             </span>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={chat.length === 0 || busy} onClick={() => void clearChatAction()}>
-              <Trash2 className="h-3.5 w-3.5" />
-              Borrar chat
-            </button>
+            <div className="flex items-center gap-1">
+              <ChatExportMenu
+                title={`Preguntas sobre «${sessionAiState?.sessionTitle ?? "la sesión"}»`}
+                disabled={chat.length === 0}
+                lines={chat.map((m) => ({ role: m.role, content: m.content, createdAt: m.createdAt }))}
+              />
+              <button type="button" className="btn btn-ghost btn-sm" disabled={chat.length === 0 || busy} onClick={() => void clearChatAction()}>
+                <Trash2 className="h-3.5 w-3.5" />
+                Borrar chat
+              </button>
+            </div>
           </div>
           <div ref={chatRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
             {chat.length === 0 && !streamingChat ? (
@@ -532,7 +540,10 @@ function SessionAssistant() {
                       {m.content}
                     </div>
                   ) : (
-                    <div key={m.id} className="mr-4 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                    <div key={m.id} className="relative mr-4 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                      <div className="absolute top-1 right-1">
+                        <CopyMessageButton content={m.content} />
+                      </div>
                       <MarkdownRenderer content={m.content} onSeekTimestampMs={jump} hideTimestamps={!showTimestamps} />
                     </div>
                   )

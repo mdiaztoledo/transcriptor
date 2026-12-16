@@ -383,6 +383,22 @@ pub fn export_library_conversation(state: State<'_, AppState>, conversation_id: 
     Ok(render_conversation_markdown(&conv, &messages))
 }
 
+/// Writes a chat exported by the UI (Markdown, text or JSON) to the path the user chose
+/// in the Save dialog. Only text files with those extensions are written.
+#[tauri::command]
+pub fn save_chat_export(dest_path: String, content: String) -> Result<String, AppError> {
+    let path = std::path::PathBuf::from(dest_path.trim());
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("md" | "txt" | "json")) {
+        return Err(AppError::Io("Solo se puede guardar como .md, .txt o .json.".to_string()));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, content)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Saves the conversation as a Markdown file at a path the user chose in the Save dialog.
 #[tauri::command]
 pub fn save_library_conversation(state: State<'_, AppState>, conversation_id: String, dest_path: String) -> Result<String, AppError> {

@@ -49,7 +49,7 @@ use crate::commands::models::{
     pause_model_download, transcribe_wav_offline,
 };
 use crate::commands::rag::{
-    clear_global_rag_chat, create_library_conversation, delete_library_conversation, export_library_conversation, save_library_conversation, list_library_conversations, update_library_conversation, get_embedding_settings, get_rag_index_stats, index_single_session,
+    clear_global_rag_chat, create_library_conversation, delete_library_conversation, export_library_conversation, save_library_conversation, save_chat_export, list_library_conversations, update_library_conversation, get_embedding_settings, get_rag_index_stats, index_single_session,
     list_global_rag_messages, reindex_all_sessions, save_embedding_settings, search_hybrid_rag,
     stream_global_rag_chat,
 };
@@ -406,6 +406,7 @@ pub fn run() {
             delete_library_conversation,
             export_library_conversation,
             save_library_conversation,
+            save_chat_export,
             stream_global_rag_chat,
             get_app_settings,
             save_app_settings,

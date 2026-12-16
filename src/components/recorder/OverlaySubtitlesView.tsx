@@ -1,15 +1,14 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, Eye, EyeOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
+import { BookmarkPlus, EyeOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
 import {
   addLiveQuickBookmark,
   enterMainMode,
   formatTauriError,
   hideOverlayWindow,
   onAppShortcut,
-  onLivePreview,
   onOverlayNotice,
-  setLivePreview,
+  onTextMode,
   onTranscriptFinal,
   onTranscriptPartial,
   sendLiveCommand,
@@ -18,7 +17,8 @@ import {
 import { subscribeAll } from "../../lib/eventBridge";
 import { formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
-import { usePerformanceStore, wantsLiveText } from "../../stores/usePerformanceStore";
+import { effectiveTextMode, usePerformanceStore, type TextMode } from "../../stores/usePerformanceStore";
+import { TextModeSwitch } from "./TextModeSwitch";
 import type { LivePartialEvent } from "../../types";
 import { useStickToBottom } from "../ui/primitives";
 
@@ -41,7 +41,8 @@ export function OverlaySubtitlesView() {
   // This window cannot write preferences (only the main one does), so it reads them
   // and follows what either window decides.
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
-  const showText = usePerformanceStore(wantsLiveText);
+  const textMode = usePerformanceStore(effectiveTextMode);
+  const showText = textMode !== "off";
 
   // Preferences changed in the main window: it says so with an event (and also writes
   // localStorage, read on start).
@@ -51,7 +52,7 @@ export function OverlaySubtitlesView() {
     };
     window.addEventListener("storage", onStorage);
     const unlisten = subscribeAll([
-      listen<{ performanceMode: boolean; liveText: boolean }>("prefs:performance", (ev) => usePerformanceStore.setState(ev.payload)),
+      listen<{ performanceMode: boolean; textMode: TextMode }>("prefs:performance", (ev) => usePerformanceStore.setState(ev.payload)),
     ]);
     return () => {
       window.removeEventListener("storage", onStorage);
@@ -85,9 +86,8 @@ export function OverlaySubtitlesView() {
     }, 1000);
     const unsubscribe = subscribeAll([
       onAppShortcut(() => setTimeout(() => void refreshStatus(), 300)),
-      onLivePreview((on) => {
-        const p = usePerformanceStore.getState();
-        if (!p.performanceMode) usePerformanceStore.setState({ liveText: on });
+      onTextMode((mode) => {
+        if (!usePerformanceStore.getState().performanceMode) usePerformanceStore.setState({ textMode: mode });
       }),
       onOverlayNotice((msg) => {
         setPending(null);
@@ -126,21 +126,15 @@ export function OverlaySubtitlesView() {
   );
   const { ref } = useStickToBottom<HTMLDivElement>(`${segments.length}:${partialList.map((p) => p.text.length).join(",")}`);
 
-  /** Live text on/off from here: the main window and the model follow it. */
-  const toggleText = async () => {
-    const next = !showText;
-    usePerformanceStore.setState({ liveText: next });
-    if (status.active) {
-      try {
-        await setLivePreview(next);
-      } catch (err) {
-        flash(formatTauriError(err));
-      }
-    } else {
-      // Not recording: tell the main window, which keeps the preference.
-      void emit("live:preview", next);
-    }
+  /**
+   * Changes how the text is shown. This window does not keep preferences: it tells the
+   * main window, which stores the mode and switches the model's drafts on or off.
+   */
+  const changeMode = (mode: TextMode) => {
+    usePerformanceStore.setState((s) => ({ textMode: mode, lastVisibleMode: mode === "off" ? s.lastVisibleMode : mode }));
+    void emit("live:text-mode", mode);
   };
+  const showTextAgain = () => changeMode(usePerformanceStore.getState().lastVisibleMode);
 
   const bookmark = async () => {
     try {
@@ -198,7 +192,7 @@ export function OverlaySubtitlesView() {
         onPause={() => void togglePause()}
         onMute={() => void toggleMicMute()}
         onBookmark={() => void bookmark()}
-        onShowText={() => void toggleText()}
+        onShowText={showTextAgain}
       />
     );
   }
@@ -270,15 +264,9 @@ export function OverlaySubtitlesView() {
             </>
           )}
           {!performanceMode && !(status.active && recordOnly) && (
-            <button
-              type="button"
-              className={`${iconBtn} ${showText ? "" : "text-amber-300"}`}
-              onClick={() => void toggleText()}
-              aria-pressed={showText}
-              title={showText ? "Ocultar el texto en vivo (el equipo trabaja menos; se sigue transcribiendo)" : "Mostrar el texto en vivo"}
-            >
-              {showText ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            </button>
+            <span className="mx-0.5">
+              <TextModeSwitch value={textMode} onChange={changeMode} iconsOnly dark />
+            </span>
           )}
           <button
             type="button"
@@ -299,14 +287,16 @@ export function OverlaySubtitlesView() {
           <p className="pt-2 text-center text-xs text-zinc-500">
             {performanceMode
               ? "Modo rendimiento: el texto no se muestra; se transcribe igual y queda en la Biblioteca."
-              : "Texto en vivo oculto: se transcribe igual y queda en la Biblioteca."}
+              : "Texto oculto: se transcribe igual y queda en la Biblioteca."}
           </p>
         ) : recent.length === 0 && partialList.length === 0 ? (
           <p className="pt-2 text-center text-xs text-zinc-500">
             {status.active
               ? recordOnly || status.transcriptionPaused
                 ? "Grabando el audio, sin transcribir."
-                : "Escuchando…"
+                : textMode === "phrases"
+                  ? "Escuchando… cada frase aparecerá al terminarla."
+                  : "Escuchando…"
               : "Pulsa «Grabar» para empezar con lo elegido en la ventana principal."}
           </p>
         ) : (
@@ -431,7 +421,7 @@ function CompactBar({
         </>
       )}
       {!performanceMode && !(active && recordOnly) && (
-        <button type="button" className={btn} onClick={onShowText} title="Mostrar el texto en vivo (la ventana se amplía)" aria-label="Mostrar el texto en vivo">
+        <button type="button" className={btn} onClick={onShowText} title="Mostrar el texto (la ventana se amplía)" aria-label="Mostrar el texto">
           <EyeOff className="h-4 w-4" />
         </button>
       )}

@@ -62,6 +62,10 @@ pub struct SetupPlan {
     pub transcription_model_id: String,
     /// Local AI model to select in the assistant (only for `Local`).
     pub assistant_model_id: Option<String>,
+    /// How to show the text while recording: "live", "phrases" or "off".
+    pub text_mode: String,
+    /// Why, in one sentence.
+    pub text_mode_reason: String,
     pub notes: Vec<String>,
 }
 
@@ -96,6 +100,28 @@ impl Machine {
             "sin gráfica útil"
         }
     }
+}
+
+/// How the transcript is shown while recording, for this PC.
+///
+/// Live drafts make the model redo the phrase in progress about once a second, which is
+/// only comfortable when the model has a lot of headroom: a graphics card, or many
+/// processor cores with the light model. Showing each phrase once finished is the
+/// balanced choice and the default. Only a PC short of both memory and cores is better
+/// off showing nothing while it records.
+fn text_mode(m: Machine, model_id: &str) -> (&'static str, &'static str) {
+    let gpu = m.nvidia || m.any_gpu;
+    let heavy_model = matches!(model_id, "whisper-large-v3-turbo-q5" | "whisper-medium" | "whisper-large-v3");
+    if m.ram_mb < 6_144 && m.physical_cores <= 4 && !gpu {
+        return ("off", "Este equipo va justo de memoria y procesador: es mejor no mostrar el texto mientras se graba. Se transcribe igual y lo tendrás completo en la Biblioteca.");
+    }
+    if gpu && (m.nvidia && m.vram_mb >= 6_000 || !m.nvidia && m.ram_mb >= 12_288) {
+        return ("live", "Tu gráfica va sobrada: puedes ver el texto mientras se habla sin que el equipo lo note.");
+    }
+    if !gpu && m.physical_cores >= 12 && !heavy_model {
+        return ("live", "Tu procesador tiene muchos núcleos: puedes ver el texto mientras se habla.");
+    }
+    ("phrases", "Cada frase aparece entera al terminarla. Es lo más equilibrado: el equipo trabaja mucho menos que mostrando el texto palabra a palabra. Puedes cambiarlo cuando quieras al grabar.")
 }
 
 /// Whisper model for this PC and preference. On a GPU every model runs in real time,
@@ -193,6 +219,7 @@ pub fn plan_setup(
         .clone();
     let m = Machine::from_report(&hw);
     let (wanted, stt, assistant_id) = plan_for(m, transcription, assistant);
+    let (text_mode, text_mode_reason) = text_mode(m, stt);
     let catalog = curated_catalog();
     let mut items = Vec::new();
     let mut download_bytes = 0_u64;
@@ -239,6 +266,8 @@ pub fn plan_setup(
         download_bytes,
         transcription_model_id: stt.to_string(),
         assistant_model_id: assistant_id.map(ToString::to_string),
+        text_mode: text_mode.to_string(),
+        text_mode_reason: text_mode_reason.to_string(),
         notes,
     })
 }
@@ -305,6 +334,24 @@ mod tests {
     fn a_small_nvidia_card_does_not_get_models_that_overflow_it() {
         assert_eq!(transcription_model(SMALL_NVIDIA, TranscriptionPreference::Accurate), "whisper-small");
         assert_eq!(assistant_model(SMALL_NVIDIA), "llm-qwen3.5-2b");
+    }
+
+    #[test]
+    fn the_text_mode_follows_the_power_of_the_pc() {
+        // Strong graphics card: live text is affordable.
+        assert_eq!(text_mode(RTX3090, "whisper-large-v3-turbo-q5").0, "live");
+        // A typical laptop (integrated graphics, 16 GB) and a small NVIDIA card: phrases.
+        assert_eq!(text_mode(LAPTOP_INTEL, "whisper-small").0, "live", "16 GB with a usable GPU is comfortable");
+        assert_eq!(text_mode(SMALL_NVIDIA, "whisper-small").0, "phrases");
+        // No GPU, 8 GB, 4 cores: not short enough for «off», not strong enough for «live».
+        assert_eq!(text_mode(OLD_PC, "whisper-small").0, "phrases");
+        // Really short of resources: nothing while recording.
+        let tiny = Machine { nvidia: false, any_gpu: false, vram_mb: 0, ram_mb: 4_096, physical_cores: 2 };
+        assert_eq!(text_mode(tiny, "whisper-tiny").0, "off");
+        // A 16-core CPU with a light model can afford it; with the heavy one it cannot.
+        let big_cpu = Machine { nvidia: false, any_gpu: false, vram_mb: 0, ram_mb: 32_768, physical_cores: 16 };
+        assert_eq!(text_mode(big_cpu, "whisper-small").0, "live");
+        assert_eq!(text_mode(big_cpu, "whisper-large-v3-turbo-q5").0, "phrases");
     }
 
     #[test]
