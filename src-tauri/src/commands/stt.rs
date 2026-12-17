@@ -193,11 +193,23 @@ pub async fn start_live_transcription(
     let sid_clone = session_id.clone();
     // The model the queue kept in memory is reused when it is the same one (no second
     // load). Otherwise the recording loads its own, as before.
+    // The recording's model: reused from the cache, or loaded here (measured once, so
+    // Activity can show its size), never loaded twice.
     let preloaded = if config.record_only {
         None
     } else {
         let key = crate::stt::engine_cache::EngineKey::new(model_engine, &model_path, use_gpu);
-        state.engine_cache.take(&key)
+        match state.engine_cache.take(&key) {
+            Some(e) => Some(e),
+            None => {
+                let cache = Arc::clone(&state.engine_cache);
+                let k = key.clone();
+                tokio::task::spawn_blocking(move || cache.load_measured(&k))
+                    .await
+                    .map_err(|e| AppError::Stt(format!("No se pudo cargar el modelo ({e}).")))?
+                    .ok()
+            }
+        }
     };
     // When the recording stops, its model goes back to the queue's cache (same key only).
     let reuse_key = crate::stt::engine_cache::EngineKey::new(model_engine, &model_path, use_gpu);

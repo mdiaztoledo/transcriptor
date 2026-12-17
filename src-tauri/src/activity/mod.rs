@@ -18,8 +18,8 @@ pub struct QueueControl {
 
 #[derive(Default)]
 struct Control {
-    /// Model file held by the running task (so it shows in the memory list while in use).
-    holding: Option<String>,
+    /// Model held by the running task (so it shows in the memory list while in use).
+    holding: Option<crate::stt::engine_cache::EngineKey>,
     /// The user paused the queue: no new task starts and the current one waits.
     paused: bool,
     /// A recording is using the transcription model: the queue waits until it ends.
@@ -59,13 +59,13 @@ impl QueueControl {
     }
 
     /// Records (or clears) the model the running task holds.
-    pub fn set_holding(&self, model: Option<String>) {
+    pub fn set_holding(&self, model: Option<crate::stt::engine_cache::EngineKey>) {
         if let Ok(mut c) = self.inner.lock() {
             c.holding = model;
         }
     }
 
-    pub fn holding(&self) -> Option<String> {
+    pub fn holding(&self) -> Option<crate::stt::engine_cache::EngineKey> {
         self.inner.lock().ok().and_then(|c| c.holding.clone())
     }
 

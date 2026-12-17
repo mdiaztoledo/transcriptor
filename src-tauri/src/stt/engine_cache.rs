@@ -70,6 +70,33 @@ type IdleEngine = (EngineKey, Box<dyn SttEngine>, Instant);
 #[derive(Default)]
 pub struct EngineCache {
     idle: Mutex<Option<IdleEngine>>,
+    /// What each model took in memory when it was loaded (measured once, kept fixed).
+    footprints: Mutex<std::collections::HashMap<String, crate::memory::ProcessMemory>>,
+}
+
+fn footprint_key(key: &EngineKey) -> String {
+    format!("{}|{}", key.path.display(), key.use_gpu)
+}
+
+/// Memory a freshly loaded engine takes. A GPU server is its own process, so its own
+/// RAM and video memory are its size. An in-process engine is measured as the growth of
+/// this process across the load. A reading too small to be a model means it could not be
+/// measured: `None`, so nothing misleading is shown.
+fn measure_load(load: impl FnOnce() -> Result<Box<dyn SttEngine>, AppError>) -> Result<(Box<dyn SttEngine>, Option<crate::memory::ProcessMemory>), AppError> {
+    let me = std::process::id();
+    let before_ram = crate::memory::ram_of(me);
+    let before_vram = crate::memory::vram_by_pid().get(&me).copied().unwrap_or(0);
+    let engine = load()?;
+    let mem = match engine.process_id() {
+        Some(pid) => crate::memory::of(pid, &crate::memory::vram_by_pid()),
+        None => crate::memory::ProcessMemory {
+            ram_bytes: crate::memory::ram_of(me).saturating_sub(before_ram),
+            vram_bytes: crate::memory::vram_by_pid().get(&me).copied().unwrap_or(0).saturating_sub(before_vram),
+        },
+    };
+    const MIN_MODEL: u64 = 16 * 1_048_576;
+    let known = mem.ram_bytes + mem.vram_bytes >= MIN_MODEL;
+    Ok((engine, known.then_some(mem)))
 }
 
 impl EngineCache {
@@ -80,7 +107,18 @@ impl EngineCache {
             return Ok(engine);
         }
         self.clear();
-        create_engine_for_model(key.engine, &key.path, key.use_gpu)
+        let (engine, mem) = measure_load(|| create_engine_for_model(key.engine, &key.path, key.use_gpu))?;
+        if let Ok(mut f) = self.footprints.lock() {
+            match mem {
+                Some(m) => {
+                    f.insert(footprint_key(key), m);
+                }
+                None => {
+                    f.remove(&footprint_key(key));
+                }
+            }
+        }
+        Ok(engine)
     }
 
     /// The idle engine only if it is exactly `key` and really holds that model.
@@ -120,6 +158,20 @@ impl EngineCache {
     pub fn idle_details(&self) -> Option<(EngineKey, Option<u32>, Duration)> {
         let g = self.idle.lock().ok()?;
         g.as_ref().map(|(k, e, since)| (k.clone(), e.process_id(), IDLE_RELEASE.saturating_sub(since.elapsed())))
+    }
+
+    /// Loads a model for a recording (outside the cache), measuring what it takes once.
+    pub fn load_measured(&self, key: &EngineKey) -> Result<Box<dyn SttEngine>, AppError> {
+        let (engine, mem) = measure_load(|| create_engine_for_model(key.engine, &key.path, key.use_gpu))?;
+        if let (Some(m), Ok(mut f)) = (mem, self.footprints.lock()) {
+            f.insert(footprint_key(key), m);
+        }
+        Ok(engine)
+    }
+
+    /// Memory measured when this model was loaded, if it could be measured.
+    pub fn footprint(&self, key: &EngineKey) -> Option<crate::memory::ProcessMemory> {
+        self.footprints.lock().ok().and_then(|f| f.get(&footprint_key(key)).copied())
     }
 
     pub fn idle_key(&self) -> Option<EngineKey> {
@@ -171,6 +223,30 @@ mod tests {
         }
         fn transcribe_segment(&mut self, _: &[f32], _: u64, _: &TranscribeOptions) -> Result<Vec<TranscriptSegment>, AppError> {
             Ok(Vec::new())
+        }
+    }
+
+    /// The size of a real model is measured once, when it is loaded, and kept: a GPU
+    /// server is its own process; the CPU engine is the growth of this process.
+    #[test]
+    #[ignore = "needs a Whisper model and, for the GPU case, its runtime"]
+    fn a_loaded_model_has_its_memory_measured_once() {
+        let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("com.transcriptor.app").join("models");
+        crate::stt::whisper_server::set_models_dir(&base);
+        let hw = crate::stt::hardware::detect_hardware();
+        crate::stt::whisper_server::set_gpu_preference(crate::stt::whisper_server::preferred_backends(&hw));
+        let small = base.join("ggml-small.bin");
+        if !small.is_file() {
+            return;
+        }
+        for gpu in [true, false] {
+            let cache = EngineCache::default();
+            let key = EngineKey::new(ModelEngine::WhisperCpp, &small, gpu);
+            let engine = cache.take_or_load(&key).expect("load");
+            let fp = cache.footprint(&key);
+            println!("{}: {:?}", if gpu { "gráfica" } else { "procesador" }, fp.map(|m| (m.ram_bytes / 1_048_576, m.vram_bytes / 1_048_576)));
+            assert!(fp.is_some(), "a loaded model has a size");
+            drop(engine);
         }
     }
 

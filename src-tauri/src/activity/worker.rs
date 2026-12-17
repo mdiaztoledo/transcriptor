@@ -91,9 +91,31 @@ pub fn spawn(app: tauri::AppHandle, control: Arc<QueueControl>, stop: Arc<Atomic
                     warn!(error = %err, "No se pudo guardar el resultado de la actividad");
                 }
             }
+            // The model stays only if the next task in the queue will use it; otherwise it
+            // leaves memory now, as a recording's model does when the recording ends.
+            if !next_task_uses_idle_model(&state) {
+                state.engine_cache.clear();
+            }
             announce(&app, &record.id);
         }
     });
+}
+
+/// Whether the next queued task needs the model the cache holds now.
+fn next_task_uses_idle_model(state: &AppState) -> bool {
+    let Some(idle) = state.engine_cache.idle_key() else { return false };
+    let next = state.db.lock().ok().and_then(|db| db.next_queued_activity().ok().flatten());
+    let Some(next) = next else { return false };
+    let params = state.db.lock().ok().and_then(|db| db.get_activity_params(&next.id).ok());
+    let Some(params) = params else { return false };
+    // Every task kind stores its model id under "modelId".
+    let model_id = serde_json::from_str::<serde_json::Value>(&params)
+        .ok()
+        .and_then(|v| v.get("modelId").and_then(|m| m.as_str()).map(ToString::to_string));
+    let Some(model_id) = model_id else { return false };
+    crate::models::catalog::resolve_model_with_engine(&model_id, &state.models_dir, &state.registry_path)
+        .map(|(path, _)| path == idle.path)
+        .unwrap_or(false)
 }
 
 /// Cancelling a task makes it stop with this error.

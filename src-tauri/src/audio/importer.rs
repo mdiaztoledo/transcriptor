@@ -472,7 +472,16 @@ pub fn transcribe_media_file_with(
 
     let speech_chunks: Vec<SpeechSegment> = if let Some(vad_path) = vad_model_path {
         let mut vad = SileroVad::load(vad_path)?;
-        vad.segment_audio(&samples_16k, vad_config)?
+        // Long audios take minutes to scan: the bar follows the scan, and a cancel or a
+        // closing app is honoured during it too.
+        let tracker = progress.as_deref();
+        vad.segment_audio_with_progress(&samples_16k, vad_config, &mut |share| {
+            if let Some(p) = tracker {
+                p.cancel.check()?;
+                p.analysing_at(share);
+            }
+            Ok(())
+        })?
     } else {
         vec![SpeechSegment { start_ms: 0, end_ms: duration_ms, samples: samples_16k.clone() }]
     };
@@ -594,6 +603,53 @@ mod tests {
             keep,
             Some(tracker),
         )
+    }
+
+    /// The bar of a long retranscription moves steadily: every progress report goes up
+    /// and none of the gaps between them is a big jump (the bug: it stood still while the
+    /// whole audio was scanned for speech, then jumped to the end).
+    #[test]
+    #[ignore = "needs whisper-tiny and silero VAD downloaded by the app"]
+    fn a_long_retranscription_moves_steadily() {
+        use crate::jobs::{CancelFlag, JobKind, JobTracker};
+        let base = Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("com.transcriptor.app").join("models");
+        let (tiny, vad) = (base.join("ggml-tiny.bin"), base.join("silero_vad.onnx"));
+        if !tiny.is_file() || !vad.is_file() {
+            return;
+        }
+        // ~3 minutes of speech with pauses, from the fixture repeated.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let one = crate::stt::whisper_engine::load_wav_as_16k_mono(&fixture).expect("fixture");
+        let mut long = Vec::new();
+        while long.len() < 16_000 * 180 {
+            long.extend_from_slice(&one);
+            long.extend(std::iter::repeat_n(0.0_f32, 16_000));
+        }
+        let dir = std::env::temp_dir().join(format!("tr-progress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let wav = dir.join("long.wav");
+        write_mono_16k_wav(&wav, &long).expect("wav");
+        let mut t = JobTracker::new(None, "p".into(), JobKind::Retranscribe, "x".into(), None, CancelFlag::default());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let seen2 = std::sync::Arc::clone(&seen);
+        let mut take = || crate::stt::create_engine_for_model(ModelEngine::WhisperCpp, &tiny, false);
+        let mut between = |_e: &mut Box<dyn crate::stt::SttEngine>| -> Result<(), AppError> { Ok(()) };
+        let mut give_back = |_e: Box<dyn crate::stt::SttEngine>| {};
+        let src = EngineSource { take: &mut take, between: &mut between, give_back: &mut give_back };
+        t.set_observer(Box::new(move |f| {
+            if let Ok(mut v) = seen2.lock() {
+                v.push(f);
+            }
+        }));
+        let r = transcribe_media_file_with(&wav, "whisper-tiny", ModelEngine::WhisperCpp, &tiny, Some(&vad), None,
+            &TranscribeOptions { use_gpu: false, ..TranscribeOptions::default() }, &VadConfig::default(), &KeepAudio::No, Some(&mut t), Some(src)).expect("run");
+        let v = seen.lock().map(|g| g.clone()).unwrap_or_default();
+        let biggest = v.windows(2).map(|w| w[1] - w[0]).fold(0.0_f32, f32::max);
+        println!("{} fragmentos · {} avisos de progreso · salto mayor {:.0} %", r.vad_segments_count, v.len(), biggest * 100.0);
+        assert!(v.windows(2).all(|w| w[1] + 1e-6 >= w[0]), "the bar never goes back");
+        assert!(v.len() >= 10, "it moves often, not twice");
+        assert!(biggest <= 0.25, "no big jump at the end: {biggest}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Closing the app stops a running task at its next fragment, even when the queue is

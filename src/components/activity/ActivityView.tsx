@@ -6,6 +6,8 @@ import { useActivityStore } from "../../stores/useActivityStore";
 import type { ActivityTask } from "../../lib/tauri";
 import { Banner, EmptyState, Spinner } from "../ui/primitives";
 import { LoadedModelsPanel } from "./LoadedModelsPanel";
+import { JobProgressBar } from "../ui/JobProgressBar";
+import { useJobsStore } from "../../stores/useJobsStore";
 
 const KIND: Record<string, { label: string; icon: typeof FileAudio }> = {
   import: { label: "Importar", icon: FileAudio },
@@ -155,6 +157,8 @@ function TaskRow({
   const K = KIND[task.kind] ?? { label: task.kind, icon: FileText };
   const Icon = K.icon;
   const isRunning = task.status === "running";
+  // The task id is the job id, so its live progress (phase, percent, time left) comes from here.
+  const job = useJobsStore((s) => s.jobs[task.id]);
   return (
     <div className="rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
       <div className="flex items-center gap-2">
@@ -166,12 +170,12 @@ function TaskRow({
         </span>
       </div>
       {isRunning && (
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-          <div className="h-full w-1/3 animate-pulse rounded-full bg-accent-500" />
+        <div className="mt-2">
+          <JobProgressBar job={job} />
         </div>
       )}
       <div className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500">
-        <span>{isRunning ? "Transcribiendo" : "Espera su turno"}</span>
+        <span>{isRunning ? "" : "Espera su turno"}</span>
         <span className="ml-auto flex items-center gap-1">
           {waiting && onMove && (
             <>

@@ -18,7 +18,9 @@ pub struct LoadedModel {
     pub in_use: bool,
     /// Which task holds it, when one does.
     pub in_use_by: Option<String>,
-    pub memory: ProcessMemory,
+    /// What it takes, measured when it was loaded. `None` when it could not be measured:
+    /// nothing is shown rather than a misleading 0.
+    pub memory: Option<ProcessMemory>,
     /// Idle models are released on their own after this many seconds (0 = not automatic).
     pub auto_release_secs: u64,
     /// Whether this is the GPU server (its memory lives in video memory).
@@ -29,39 +31,45 @@ pub struct LoadedModel {
 #[serde(rename_all = "camelCase")]
 pub struct MemoryReport {
     pub models: Vec<LoadedModel>,
-    /// The sum over the loaded models (not the whole app).
-    pub total: ProcessMemory,
+    /// The sum over the models that could be measured (not the whole app).
+    pub total: Option<ProcessMemory>,
+}
+
+fn model_name(key: &crate::stt::engine_cache::EngineKey) -> String {
+    key.path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo").to_string()
 }
 
 #[tauri::command]
 pub fn loaded_models(state: State<'_, AppState>) -> Result<MemoryReport, AppError> {
     let vram = vram_by_pid();
     let mut models = Vec::new();
+    let cache = &state.engine_cache;
 
-    // Transcription model kept in memory (the queue's cache). A recording or a task that
-    // is using it shows here too, with what it holds.
-    let recording = state.live_pipeline.status().active;
-    // The model a running task holds: shown as in use, with the task that holds it.
-    if let Some(holder) = state.queue.holding() {
+    // The model a running task holds: shown as in use, with the task and its size as
+    // measured when it was loaded (it does not change while it runs).
+    if let Some(key) = state.queue.holding() {
         let running_name = state.queue.running().and_then(|id| {
             state.db.lock().ok().and_then(|db| db.get_activity(&id).ok()).map(|t| t.label)
         });
         models.push(LoadedModel {
             kind: "transcription".into(),
-            name: holder.clone(),
+            name: model_name(&key),
             in_use: true,
             in_use_by: Some(running_name.unwrap_or_else(|| "una tarea de Actividad".to_string())),
-            memory: ProcessMemory::default(),
+            memory: cache.footprint(&key),
             auto_release_secs: 0,
-            gpu: false,
+            gpu: key.use_gpu,
         });
     }
-    if let Some((key, pid, _)) = state.engine_cache.idle_details() {
-        let memory = pid.map(|p| of(p, &vram)).unwrap_or_else(|| ProcessMemory { ram_bytes: 0, vram_bytes: 0 });
-        let name = key.path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo").to_string();
+    // The idle model kept for reuse: a GPU server is measured live; else its load size.
+    if let Some((key, pid, _)) = cache.idle_details() {
+        let memory = match pid.map(|p| of(p, &vram)) {
+            Some(m) if m.ram_bytes + m.vram_bytes > 0 => Some(m),
+            _ => cache.footprint(&key),
+        };
         models.push(LoadedModel {
             kind: "transcription".into(),
-            name,
+            name: model_name(&key),
             in_use: false,
             in_use_by: None,
             memory,
@@ -69,39 +77,42 @@ pub fn loaded_models(state: State<'_, AppState>) -> Result<MemoryReport, AppErro
             gpu: key.use_gpu,
         });
     }
-    if recording {
-        // A recording holds its own model: shown as in use, and not unloadable from here.
-        models.push(LoadedModel {
-            kind: "transcription".into(),
-            name: "Grabación en curso".into(),
-            in_use: true,
-            in_use_by: Some("Grabación".into()),
-            memory: ProcessMemory::default(),
-            auto_release_secs: 0,
-            gpu: false,
-        });
+    // The model the recording in progress uses (not unloadable from here).
+    if state.live_pipeline.status().active {
+        if let Some(key) = state.live_pipeline.recording_model() {
+            models.push(LoadedModel {
+                kind: "transcription".into(),
+                name: model_name(&key),
+                in_use: true,
+                in_use_by: Some("Grabación en curso".into()),
+                memory: cache.footprint(&key),
+                auto_release_secs: 0,
+                gpu: key.use_gpu,
+            });
+        }
     }
 
-    // Local AI model.
+    // Local AI model: its own process, measured live.
     let llm = state.local_llm.status(&state.models_dir);
     if llm.running {
         let busy = state.ai_streams.any_active();
-        let pid = state.local_llm.pid();
+        let memory = state.local_llm.pid().map(|p| of(p, &vram)).filter(|m| m.ram_bytes + m.vram_bytes > 0);
         models.push(LoadedModel {
             kind: "local-ai".into(),
             name: llm.model_id.clone().unwrap_or_else(|| "modelo local".to_string()),
             in_use: busy,
             in_use_by: busy.then(|| "Respuesta de la IA".to_string()),
-            memory: pid.map(|p| of(p, &vram)).unwrap_or_default(),
+            memory,
             auto_release_secs: 0,
             gpu: llm.backend.as_deref().is_some_and(|b| b != "cpu"),
         });
     }
 
-    let total = ProcessMemory {
-        ram_bytes: models.iter().map(|m| m.memory.ram_bytes).sum(),
-        vram_bytes: models.iter().map(|m| m.memory.vram_bytes).sum(),
-    };
+    let known: Vec<ProcessMemory> = models.iter().filter_map(|m| m.memory).collect();
+    let total = (!known.is_empty()).then(|| ProcessMemory {
+        ram_bytes: known.iter().map(|m| m.ram_bytes).sum(),
+        vram_bytes: known.iter().map(|m| m.vram_bytes).sum(),
+    });
     Ok(MemoryReport { models, total })
 }
 

@@ -192,7 +192,7 @@ pub fn shutdown_app(app: &AppHandle) {
 
 /// Size of the floating window with the subtitles, to restore it after the compact bar.
 static OVERLAY_FULL_SIZE: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
-const OVERLAY_COMPACT: (f64, f64) = (348.0, 52.0);
+const OVERLAY_COMPACT: (f64, f64) = (400.0, 52.0);
 const OVERLAY_FULL_DEFAULT: (f64, f64) = (560.0, 150.0);
 
 /// Two layouts for the floating window: a small bar of controls when the live text is

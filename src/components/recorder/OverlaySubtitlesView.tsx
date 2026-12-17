@@ -1,6 +1,6 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
-import { BookmarkPlus, EyeOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, X } from "lucide-react";
+import { Bookmark, Check, EyeOff, FileText, Maximize2, Mic, MicOff, Pause, Play, Square, StickyNote, Undo2, X } from "lucide-react";
 import {
   addLiveQuickBookmark,
   enterMainMode,
@@ -17,8 +17,9 @@ import {
 import { subscribeAll } from "../../lib/eventBridge";
 import { formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
-import { effectiveTextMode, usePerformanceStore, type TextMode } from "../../stores/usePerformanceStore";
+import { effectiveTextMode, usePerformanceStore, type TextMode, type ViewBeforeCompact } from "../../stores/usePerformanceStore";
 import { TextModeSwitch } from "./TextModeSwitch";
+import { QUICK_BOOKMARK } from "./LiveNotesBar";
 import type { LivePartialEvent } from "../../types";
 import { useStickToBottom } from "../ui/primitives";
 
@@ -40,8 +41,9 @@ export function OverlaySubtitlesView() {
   const [elapsed, setElapsed] = useState(0);
   // This window cannot write preferences (only the main one does), so it reads them
   // and follows what either window decides.
-  const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const textMode = usePerformanceStore(effectiveTextMode);
+  /** The compact mode is on: a button puts back the view that was set before. */
+  const compactOn = usePerformanceStore((s) => s.beforeCompact !== null);
   const showText = textMode !== "off";
 
   // Preferences changed in the main window: it says so with an event (and also writes
@@ -52,7 +54,7 @@ export function OverlaySubtitlesView() {
     };
     window.addEventListener("storage", onStorage);
     const unlisten = subscribeAll([
-      listen<{ performanceMode: boolean; textMode: TextMode }>("prefs:performance", (ev) => usePerformanceStore.setState(ev.payload)),
+      listen<{ textMode: TextMode; beforeCompact: ViewBeforeCompact | null }>("prefs:performance", (ev) => usePerformanceStore.setState(ev.payload)),
     ]);
     return () => {
       window.removeEventListener("storage", onStorage);
@@ -87,7 +89,7 @@ export function OverlaySubtitlesView() {
     const unsubscribe = subscribeAll([
       onAppShortcut(() => setTimeout(() => void refreshStatus(), 300)),
       onTextMode((mode) => {
-        if (!usePerformanceStore.getState().performanceMode) usePerformanceStore.setState({ textMode: mode });
+        usePerformanceStore.setState({ textMode: mode });
       }),
       onOverlayNotice((msg) => {
         setPending(null);
@@ -138,12 +140,34 @@ export function OverlaySubtitlesView() {
 
   const bookmark = async () => {
     try {
-      const ms = await addLiveQuickBookmark("Marcador (subtítulos)");
+      const ms = await addLiveQuickBookmark(QUICK_BOOKMARK);
       flash(`Marcador en ${formatShortClock(ms)}`);
     } catch (err) {
       flash(formatTauriError(err));
     }
   };
+
+  /** A note typed in the floating window, saved at the current moment of the recording. */
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteText, setNoteText] = useState("");
+  const saveNote = async () => {
+    const content = noteText.trim();
+    if (!content) {
+      setNoteOpen(false);
+      return;
+    }
+    try {
+      const ms = await addLiveQuickBookmark(content);
+      flash(`Nota en ${formatShortClock(ms)}`);
+      setNoteText("");
+      setNoteOpen(false);
+    } catch (err) {
+      flash(formatTauriError(err));
+    }
+  };
+
+  /** Leaves the compact mode: the main window puts the earlier view back and shows itself. */
+  const restoreView = () => void emit("view:restore", null);
 
   const toggleRecording = () => {
     setPending("rec");
@@ -186,7 +210,17 @@ export function OverlaySubtitlesView() {
         notice={notice}
         pending={pending}
         recordOnly={recordOnly}
-        performanceMode={performanceMode}
+        compactOn={compactOn}
+        onRestore={restoreView}
+        noteOpen={noteOpen}
+        noteText={noteText}
+        onNoteOpen={() => setNoteOpen(true)}
+        onNoteText={setNoteText}
+        onNoteSave={() => void saveNote()}
+        onNoteCancel={() => {
+          setNoteOpen(false);
+          setNoteText("");
+        }}
         onRecord={toggleRecording}
         onTranscription={toggleTranscription}
         onPause={() => void togglePause()}
@@ -258,12 +292,15 @@ export function OverlaySubtitlesView() {
               >
                 {status.micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
               </button>
-              <button type="button" className={iconBtn} onClick={() => void bookmark()} title="Añadir marcador">
-                <BookmarkPlus className="h-3.5 w-3.5" />
+              <button type="button" className={iconBtn} onClick={() => void bookmark()} title="Marcador rápido en este momento" aria-label="Marcador rápido">
+                <Bookmark className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" className={iconBtn} onClick={() => setNoteOpen(true)} title="Añadir una nota en este momento" aria-label="Añadir una nota">
+                <StickyNote className="h-3.5 w-3.5" />
               </button>
             </>
           )}
-          {!performanceMode && !(status.active && recordOnly) && (
+          {!(status.active && recordOnly) && (
             <span className="mx-0.5">
               <TextModeSwitch value={textMode} onChange={changeMode} iconsOnly dark />
             </span>
@@ -271,7 +308,7 @@ export function OverlaySubtitlesView() {
           <button
             type="button"
             className={iconBtn}
-            onClick={() => void enterMainMode()}
+            onClick={() => (compactOn ? restoreView() : void enterMainMode())}
             title="Volver a la ventana principal (cierra esta ventana flotante)"
           >
             <Maximize2 className="h-3.5 w-3.5" />
@@ -282,12 +319,33 @@ export function OverlaySubtitlesView() {
         </div>
       </div>
 
+      {noteOpen && (
+        <div className="flex shrink-0 items-center gap-1.5 px-2 pb-1.5">
+          <input
+            autoFocus
+            value={noteText}
+            onChange={(e) => setNoteText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void saveNote();
+              if (e.key === "Escape") {
+                setNoteOpen(false);
+                setNoteText("");
+              }
+            }}
+            placeholder="Nota (Intro guarda, Esc cancela)"
+            aria-label="Nota"
+            className="h-7 min-w-0 flex-1 rounded-md border border-white/10 bg-white/5 px-2 text-[12px] text-zinc-100 outline-none focus:border-accent-400"
+          />
+          <button type="button" className={iconBtn} onClick={() => void saveNote()} title="Guardar la nota" aria-label="Guardar la nota">
+            <Check className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div ref={ref} className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-2.5 text-[15px] leading-snug">
         {!showText ? (
           <p className="pt-2 text-center text-xs text-zinc-500">
-            {performanceMode
-              ? "Modo rendimiento: el texto no se muestra; se transcribe igual y queda en la Biblioteca."
-              : "Texto oculto: se transcribe igual y queda en la Biblioteca."}
+            Texto oculto: se transcribe igual y queda en la Biblioteca.
           </p>
         ) : recent.length === 0 && partialList.length === 0 ? (
           <p className="pt-2 text-center text-xs text-zinc-500">
@@ -334,7 +392,14 @@ function CompactBar({
   notice,
   pending,
   recordOnly,
-  performanceMode,
+  compactOn,
+  onRestore,
+  noteOpen,
+  noteText,
+  onNoteOpen,
+  onNoteText,
+  onNoteSave,
+  onNoteCancel,
   onRecord,
   onTranscription,
   onPause,
@@ -347,7 +412,15 @@ function CompactBar({
   notice: string | null;
   pending: "rec" | "stt" | null;
   recordOnly: boolean;
-  performanceMode: boolean;
+  /** The compact mode is on: offer to restore the earlier view. */
+  compactOn: boolean;
+  onRestore: () => void;
+  noteOpen: boolean;
+  noteText: string;
+  onNoteOpen: () => void;
+  onNoteText: (t: string) => void;
+  onNoteSave: () => void;
+  onNoteCancel: () => void;
   onRecord: () => void;
   onTranscription: () => void;
   onPause: () => void;
@@ -358,6 +431,32 @@ function CompactBar({
   const btn =
     "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40";
   const active = status.active;
+  if (noteOpen) {
+    // The bar turns into a one-line note field; Enter saves, Escape cancels.
+    return (
+      <div className="flex h-screen w-screen items-center gap-1.5 overflow-hidden bg-zinc-950 px-2 text-zinc-100">
+        <StickyNote className="h-4 w-4 shrink-0 text-amber-400" />
+        <input
+          autoFocus
+          value={noteText}
+          onChange={(e) => onNoteText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") onNoteSave();
+            if (e.key === "Escape") onNoteCancel();
+          }}
+          placeholder="Nota (Intro guarda, Esc cancela)"
+          aria-label="Nota"
+          className="h-8 min-w-0 flex-1 rounded-md border border-white/10 bg-white/5 px-2 text-[13px] text-zinc-100 outline-none focus:border-accent-400"
+        />
+        <button type="button" className={btn} onClick={onNoteSave} title="Guardar la nota" aria-label="Guardar la nota">
+          <Check className="h-4 w-4" />
+        </button>
+        <button type="button" className={btn} onClick={onNoteCancel} title="Cancelar" aria-label="Cancelar">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    );
+  }
   return (
     <div data-tauri-drag-region className="flex h-screen w-screen cursor-move items-center gap-1 overflow-hidden bg-zinc-950 px-1.5 text-zinc-100">
       <button
@@ -415,21 +514,30 @@ function CompactBar({
           >
             {status.micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
           </button>
-          <button type="button" className={btn} onClick={onBookmark} title="Añadir marcador" aria-label="Añadir marcador">
-            <BookmarkPlus className="h-4 w-4" />
+          <button type="button" className={btn} onClick={onBookmark} title="Marcador rápido en este momento" aria-label="Marcador rápido">
+            <Bookmark className="h-4 w-4" />
+          </button>
+          <button type="button" className={btn} onClick={onNoteOpen} title="Añadir una nota en este momento" aria-label="Añadir una nota">
+            <StickyNote className="h-4 w-4" />
           </button>
         </>
       )}
-      {!performanceMode && !(active && recordOnly) && (
-        <button type="button" className={btn} onClick={onShowText} title="Mostrar el texto (la ventana se amplía)" aria-label="Mostrar el texto">
-          <EyeOff className="h-4 w-4" />
+      {compactOn ? (
+        <button type="button" className={btn} onClick={onRestore} title="Salir del modo compacto: vuelve la vista que tenías" aria-label="Restablecer la vista">
+          <Undo2 className="h-4 w-4" />
         </button>
+      ) : (
+        !(active && recordOnly) && (
+          <button type="button" className={btn} onClick={onShowText} title="Mostrar el texto (la ventana se amplía)" aria-label="Mostrar el texto">
+            <EyeOff className="h-4 w-4" />
+          </button>
+        )
       )}
       <div className="flex shrink-0 flex-col">
         <button
           type="button"
           className="inline-flex h-4.5 w-6 items-center justify-center rounded text-zinc-500 hover:bg-white/10 hover:text-white"
-          onClick={() => void enterMainMode()}
+          onClick={() => (compactOn ? onRestore() : void enterMainMode())}
           title="Volver a la ventana principal"
           aria-label="Volver a la ventana principal"
         >

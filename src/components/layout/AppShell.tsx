@@ -11,6 +11,7 @@ import {
   PanelLeftOpen,
   Gauge,
   ListChecks,
+  Minimize2,
   PictureInPicture2,
   Settings,
   Sun,
@@ -20,8 +21,9 @@ import { formatShortClock } from "../../lib/format";
 import { useNativeEventBridge } from "../../lib/eventBridge";
 import { useAppStore } from "../../stores/useAppStore";
 import { activitySummary, startActivityWatch, useActivityStore } from "../../stores/useActivityStore";
+import { useJobsStore } from "../../stores/useJobsStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
-import { usePerformanceStore } from "../../stores/usePerformanceStore";
+import { applyPerformanceSettings, enterCompactMode } from "../../lib/viewModes";
 import type { AppSection, ThemePreference } from "../../types";
 
 interface NavItem {
@@ -75,9 +77,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const liveStatus = useLiveTranscriptStore((s) => s.status);
   const activity = useActivityStore((s) => s);
   const activitySum = activitySummary(activity);
+  const runningJob = useJobsStore((s) => (activitySum.running ? s.jobs[activitySum.running.id] : undefined));
   useEffect(() => startActivityWatch(), []);
-  const performanceMode = usePerformanceStore((s) => s.performanceMode);
-  const setPerformanceMode = usePerformanceStore((s) => s.setPerformanceMode);
+  const [perfApplied, setPerfApplied] = useState(false);
   const refreshLiveStatus = useLiveTranscriptStore((s) => s.refreshStatus);
   const [overlayError, setOverlayError] = useState<string | null>(null);
 
@@ -220,7 +222,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </span>
                   {activitySum.running && !activity.paused && (
                     <span className="block h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                      <span className="block h-full w-1/3 animate-pulse rounded-full bg-accent-500" />
+                      <span
+                        className="block h-full rounded-full bg-accent-500 transition-[width] duration-500"
+                        style={{ width: `${Math.round((runningJob?.fraction ?? 0) * 100)}%` }}
+                      />
                     </span>
                   )}
                 </>
@@ -249,21 +254,33 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <button
             type="button"
-            onClick={() => setPerformanceMode(!performanceMode)}
-            aria-pressed={performanceMode}
-            title={
-              performanceMode
-                ? "Modo rendimiento activado: sin canales de audio ni texto en vivo (ni en la ventana flotante). La grabación y la transcripción guardada son iguales. Clic para desactivarlo."
-                : "Modo rendimiento: para equipos justos. Oculta los canales de audio y el texto en vivo (también en la ventana flotante) y el modelo deja de calcular borradores. La grabación y la transcripción guardada son iguales."
-            }
-            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] ${
-              performanceMode
-                ? "bg-accent-100 font-medium text-accent-800 dark:bg-accent-950/60 dark:text-accent-200"
-                : "text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100"
-            } ${navCollapsed ? "justify-center" : "px-2.5"}`}
+            onClick={() => {
+              setOverlayError(null);
+              enterCompactMode().catch((err) => setOverlayError(formatTauriError(err)));
+            }}
+            title="Modo compacto: oculta el texto y los canales de audio y pasa a la ventana flotante como una pequeña botonera. Desde ella vuelves a la vista que tenías."
+            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
+              navCollapsed ? "justify-center" : "px-2.5"
+            }`}
+          >
+            <Minimize2 className="h-4 w-4 shrink-0" />
+            {!navCollapsed && <span className="truncate">Modo compacto</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              applyPerformanceSettings();
+              setPerfApplied(true);
+              setTimeout(() => setPerfApplied(false), 2500);
+            }}
+            title="Modo rendimiento: pone los ajustes más ligeros para el equipo, sin cambiar de ventana: el texto oculto al grabar y los canales de audio ocultos. Puedes volver a cambiarlos cuando quieras."
+            className={`flex h-8 items-center gap-2.5 rounded-md text-[13px] text-zinc-600 hover:bg-zinc-200/50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100 ${
+              navCollapsed ? "justify-center" : "px-2.5"
+            }`}
           >
             <Gauge className="h-4 w-4 shrink-0" />
-            {!navCollapsed && <span className="truncate">Modo rendimiento</span>}
+            {!navCollapsed && <span className="truncate">{perfApplied ? "Ajustes aplicados" : "Modo rendimiento"}</span>}
           </button>
 
           <button

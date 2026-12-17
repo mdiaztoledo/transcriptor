@@ -317,6 +317,11 @@ impl LivePipelineManager {
     }
 
     /// Forgets where a recording leaves its model (a record-only one has no model).
+    /// The model the recording in progress uses, if it transcribes (shown in Activity).
+    pub fn recording_model(&self) -> Option<crate::stt::engine_cache::EngineKey> {
+        self.reuse.lock().ok().and_then(|g| g.as_ref().map(|(_, k)| k.clone()))
+    }
+
     pub fn clear_reuse(&self) {
         if let Ok(mut g) = self.reuse.lock() {
             *g = None;

@@ -162,6 +162,7 @@ export function installMockBackend() {
         return {
           models: [
             { kind: "transcription", name: "ggml-small.bin", inUse: true, inUseBy: "Volver a transcribir", memory: { ramBytes: 309_000_000, vramBytes: 917_000_000 }, autoReleaseSecs: 300, gpu: true },
+            { kind: "transcription", name: "ggml-large-v3-turbo-q5_0.bin", inUse: true, inUseBy: "Grabación en curso", memory: null, autoReleaseSecs: 0, gpu: true },
             { kind: "local-ai", name: "Qwen 3.5 4B", inUse: false, inUseBy: null, memory: { ramBytes: 1_200_000_000, vramBytes: 3_100_000_000 }, autoReleaseSecs: 0, gpu: true },
           ],
           total: { ramBytes: 1_509_000_000, vramBytes: 4_017_000_000 },

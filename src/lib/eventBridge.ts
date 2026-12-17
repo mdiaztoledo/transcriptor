@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { emit, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   onAiStreamDelta,
   onAiStreamDone,
@@ -19,6 +19,7 @@ import {
 import { useAiStore } from "../stores/useAiStore";
 import { useAudioStore } from "../stores/useAudioStore";
 import { useJobsStore } from "../stores/useJobsStore";
+import { leaveCompactMode } from "./viewModes";
 import { usePerformanceStore, wantsDrafts } from "../stores/usePerformanceStore";
 import { useLiveTranscriptStore } from "../stores/useLiveTranscriptStore";
 import { useModelsStore } from "../stores/useModelsStore";
@@ -72,7 +73,7 @@ export function useNativeEventBridge() {
     let lastWanted = wantsDrafts(usePerformanceStore.getState());
     const unsubPerf = usePerformanceStore.subscribe((s) => {
       // The floating window follows these preferences (it cannot read them by itself).
-      void emit("prefs:performance", { performanceMode: s.performanceMode, textMode: s.textMode }).catch(() => {});
+      void emit("prefs:performance", { textMode: s.textMode, beforeCompact: s.beforeCompact }).catch(() => {});
       const wanted = wantsDrafts(s);
       if (wanted === lastWanted) return;
       lastWanted = wanted;
@@ -107,10 +108,14 @@ export function useNativeEventBridge() {
         ai.handleStreamError(ev);
         rag.handleStreamError(ev);
       }),
+      // The floating window asked to leave the compact mode: the earlier view comes back.
+      listen<null>("view:restore", () => {
+        void leaveCompactMode(true);
+      }),
       onTextMode((mode) => {
         // The floating window changed how the text is shown: follow it here too.
         const p = usePerformanceStore.getState();
-        if (!p.performanceMode && p.textMode !== mode) p.setTextMode(mode);
+        if (p.textMode !== mode) p.setTextMode(mode);
       }),
       onAppShortcut((ev) => {
         const store = useLiveTranscriptStore.getState();

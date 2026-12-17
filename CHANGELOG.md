@@ -1,5 +1,25 @@
 # Cambios
 
+## 0.10.1
+
+- **Modo compacto** (barra izquierda): oculta el texto y los canales de audio y pasa a la ventana flotante como
+  botonera. Desde la botonera, el botón ↶ vuelve a la vista que tenías (texto y canales como estaban) y a la
+  ventana principal. La botonera tiene los mismos controles que la ventana flotante: grabar, pausar, parar la
+  transcripción, silenciar, marcador y nota.
+- **Modo rendimiento ya no es un modo del que entrar y salir**: el botón aplica de una vez los ajustes más ligeros
+  (texto oculto y canales ocultos), sin cambiar de ventana. Después puedes cambiarlos como siempre.
+- **Marcador rápido y nota en todos los modos**: debajo de la transcripción (en directo, por frases u oculta), en
+  la ventana flotante y en la botonera compacta. Los marcadores se guardan como «Marcador rápido».
+- **Corregido: la barra de progreso de las tareas.** Actividad mostraba una barra fija; ahora muestra la fase, el
+  porcentaje y el tiempo que queda. Y la retranscripción ya no se queda parada mientras busca dónde se habla en
+  un audio largo: avanza también en esa fase. Medido con 3 minutos de audio: 46 avances, ninguno de más del 4 %.
+- **Memoria de los modelos**: se mide al cargar el modelo y se queda fija (aproximada). Si no se puede medir, no
+  se muestra nada en vez de 0. Medido: Whisper small ocupa unos 917 MB de VRAM en la gráfica y 572 MB de RAM en
+  el procesador.
+- **Actividad muestra el modelo de la grabación en curso.**
+- **Al acabar una tarea, su modelo se descarga de memoria** si la siguiente tarea de la cola no lo va a usar,
+  igual que pasa al terminar una grabación.
+
 ## 0.10.0
 
 Actividad: una cola para todas las transcripciones, siempre visible y bajo tu control.

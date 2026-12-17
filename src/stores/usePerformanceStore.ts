@@ -30,47 +30,52 @@ const sharedStorage = createJSONStorage(() =>
  */
 export type TextMode = "live" | "phrases" | "off";
 
+/** What the compact mode changed, to put it back when it is turned off. */
+export interface ViewBeforeCompact {
+  textMode: TextMode;
+  showMeters: boolean;
+}
+
 interface PerformanceState {
-  /**
-   * For machines short of resources: no audio meters and no text while recording (main
-   * window and floating window). The recording and the saved transcript are the same.
-   */
-  performanceMode: boolean;
   textMode: TextMode;
   /** The last mode that showed text, to go back to from «off». */
   lastVisibleMode: "live" | "phrases";
-  setPerformanceMode: (on: boolean) => void;
+  /** Set while the compact mode is on: the view to restore. */
+  beforeCompact: ViewBeforeCompact | null;
   setTextMode: (mode: TextMode) => void;
+  setBeforeCompact: (v: ViewBeforeCompact | null) => void;
 }
 
 export const usePerformanceStore = create<PerformanceState>()(
   persist(
     (set) => ({
-      performanceMode: false,
       textMode: "live",
       lastVisibleMode: "live",
-      setPerformanceMode: (performanceMode) => set({ performanceMode }),
+      beforeCompact: null,
       setTextMode: (textMode) =>
         set((s) => ({ textMode, lastVisibleMode: textMode === "off" ? s.lastVisibleMode : textMode })),
+      setBeforeCompact: (beforeCompact) => set({ beforeCompact }),
     }),
     {
       name: "transcriptor.performance",
       storage: sharedStorage,
-      version: 2,
-      // 0.9.1/0.9.2 stored a yes/no «liveText»: yes is «live», no is «off».
+      version: 3,
+      // 0.9.1/0.9.2 stored a yes/no «liveText»; up to 0.10.0 a «performanceMode» switch,
+      // which meant «text hidden»: both become the text mode they stood for.
       migrate: (persisted) => {
         const p = (persisted ?? {}) as { performanceMode?: boolean; liveText?: boolean; textMode?: TextMode };
-        const textMode: TextMode = p.textMode ?? (p.liveText === false ? "off" : "live");
-        return { performanceMode: Boolean(p.performanceMode), textMode, lastVisibleMode: textMode === "off" ? "live" : textMode };
+        let textMode: TextMode = p.textMode ?? (p.liveText === false ? "off" : "live");
+        if (p.performanceMode) textMode = "off";
+        return { textMode, lastVisibleMode: textMode === "off" ? "live" : textMode, beforeCompact: null };
       },
     }
   )
 );
 
-type Prefs = Pick<PerformanceState, "performanceMode" | "textMode">;
+type Prefs = Pick<PerformanceState, "textMode">;
 
-/** The mode that really applies: performance mode always means no text. */
-export const effectiveTextMode = (s: Prefs): TextMode => (s.performanceMode ? "off" : s.textMode);
+/** The text mode in force. */
+export const effectiveTextMode = (s: Prefs): TextMode => s.textMode;
 /** Text is shown (live or by phrases). */
 export const showsText = (s: Prefs) => effectiveTextMode(s) !== "off";
 /** The model computes provisional text: only in live mode. */

@@ -171,6 +171,9 @@ pub struct JobTracker {
     prior_speed: Option<f32>,
     last: Mutex<JobProgress>,
     pub cancel: CancelFlag,
+    /// Tests only: sees every fraction reported, in order.
+    #[cfg(test)]
+    observer: Option<Box<dyn Fn(f32) + Send + Sync>>,
 }
 
 impl JobTracker {
@@ -206,6 +209,8 @@ impl JobTracker {
             prior_speed,
             last: Mutex::new(first),
             cancel,
+            #[cfg(test)]
+            observer: None,
         }
     }
 
@@ -213,7 +218,16 @@ impl JobTracker {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    #[cfg(test)]
+    pub fn set_observer(&mut self, f: Box<dyn Fn(f32) + Send + Sync>) {
+        self.observer = Some(f);
+    }
+
     fn publish(&self, mut p: JobProgress) {
+        #[cfg(test)]
+        if let Some(f) = &self.observer {
+            f(p.fraction);
+        }
         p.elapsed_ms = self.elapsed_ms();
         if let Ok(mut last) = self.last.lock() {
             *last = p.clone();
@@ -252,7 +266,14 @@ impl JobTracker {
     }
 
     pub fn analysing(&self) {
-        let mut p = self.base(JobPhase::Analysing, W_READ + W_ANALYSE * 0.5, "Buscando dónde se habla…");
+        self.analysing_at(0.0);
+    }
+
+    /// Analysis `share` done (0 to 1): the bar moves inside the analysis part, instead of
+    /// standing still for the minutes a long audio takes to be scanned.
+    pub fn analysing_at(&self, share: f32) {
+        let share = share.clamp(0.0, 1.0);
+        let mut p = self.base(JobPhase::Analysing, W_READ + W_ANALYSE * share, "Buscando dónde se habla…");
         p.remaining_ms = self.prior_speed.map(|s| estimate_ms(self.audio_ms, s));
         self.publish(p);
     }

@@ -1,17 +1,16 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   ArrowDown,
-  BookmarkPlus,
   Check,
   Copy,
   Eraser,
   MessageSquareText,
-  StickyNote,
 } from "lucide-react";
 import { formatClock, formatShortClock } from "../../lib/format";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
 import { effectiveTextMode, usePerformanceStore } from "../../stores/usePerformanceStore";
 import { TextModeSwitch } from "./TextModeSwitch";
+import { LiveNotesBar } from "./LiveNotesBar";
 import type { LiveFinalEvent, LivePartialEvent } from "../../types";
 import { EmptyState, useStickToBottom } from "../ui/primitives";
 
@@ -45,16 +44,8 @@ export function LiveTranscriptPane() {
   const segments = useLiveTranscriptStore((s) => s.segments);
   const gaps = useLiveTranscriptStore((s) => s.gaps);
   const clearTranscript = useLiveTranscriptStore((s) => s.clearTranscript);
-  const addBookmark = useLiveTranscriptStore((s) => s.addBookmark);
 
   const [copied, setCopied] = useState(false);
-  const [noteText, setNoteText] = useState("");
-  const [noteFeedback, setNoteFeedback] = useState<string | null>(null);
-  const [liveNotes, setLiveNotes] = useState<{ ms: number; text: string }[]>([]);
-
-  useEffect(() => {
-    if (status.active) setLiveNotes([]);
-  }, [status.sessionId, status.active]);
 
   const partialList = useMemo(
     () =>
@@ -87,17 +78,6 @@ export function LiveTranscriptPane() {
     await navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
-  };
-
-  const saveNote = async () => {
-    const content = noteText.trim();
-    const ms = await addBookmark(content || null);
-    if (ms !== null) {
-      setLiveNotes((n) => [...n, { ms, text: content || "Marcador" }]);
-      setNoteText("");
-      setNoteFeedback(`Nota añadida en ${formatClock(ms)}`);
-      setTimeout(() => setNoteFeedback(null), 2200);
-    }
   };
 
   const isEmpty = segments.length === 0 && gaps.length === 0 && partialList.length === 0;
@@ -205,44 +185,7 @@ export function LiveTranscriptPane() {
         )}
       </div>
 
-      {status.active && (
-        <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800">
-          {liveNotes.length > 0 && (
-            <div className="max-h-24 overflow-y-auto border-b border-zinc-100 px-3 py-1.5 dark:border-zinc-800">
-              {liveNotes.map((n, i) => (
-                <p key={i} className="flex gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-                  <StickyNote className="mt-0.5 h-3 w-3 shrink-0 text-amber-500" />
-                  <span className="timestamp text-zinc-400">{formatShortClock(n.ms)}</span>
-                  <span className="min-w-0 flex-1 break-words">{n.text}</span>
-                </p>
-              ))}
-            </div>
-          )}
-        <div className="flex items-end gap-2 px-3 py-2">
-          <BookmarkPlus className="mb-1.5 h-4 w-4 shrink-0 text-zinc-400" />
-          <textarea
-            rows={Math.min(4, Math.max(1, noteText.split("\n").length))}
-            value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void saveNote();
-              }
-            }}
-            placeholder="Toma notas mientras grabas (Intro guarda, Mayús+Intro salto de línea; vacío = marcador)"
-            className="input min-h-7 flex-1 resize-none py-1"
-          />
-          {noteFeedback ? (
-            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">{noteFeedback}</span>
-          ) : (
-            <button type="button" onClick={() => void saveNote()} className="btn btn-sm">
-              {noteText.trim() ? "Añadir nota" : "Marcador"}
-            </button>
-          )}
-        </div>
-        </div>
-      )}
+      <LiveNotesBar />
     </section>
   );
 }

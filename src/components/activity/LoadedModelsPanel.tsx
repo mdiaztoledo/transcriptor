@@ -97,7 +97,9 @@ export function LoadedModelsPanel() {
     });
   };
 
-  const total = report?.total ?? { ramBytes: 0, vramBytes: 0 };
+  const total = report?.total ?? null;
+  const size = (m: { ramBytes: number; vramBytes: number }) =>
+    [m.ramBytes > 0 && `RAM ${formatBytes(m.ramBytes)}`, m.vramBytes > 0 && `VRAM ${formatBytes(m.vramBytes)}`].filter(Boolean).join(" · ");
 
   return (
     <section className="space-y-2">
@@ -105,7 +107,8 @@ export function LoadedModelsPanel() {
         <h2 className="text-xs font-semibold text-zinc-500">Modelos en memoria</h2>
         {report && (
           <span className="text-[11px] text-zinc-500">
-            {report.models.length === 0 ? "Ninguno" : `${report.models.length} cargado${report.models.length === 1 ? "" : "s"}`} · {formatBytes(total.ramBytes)} RAM · {formatBytes(total.vramBytes)} VRAM
+            {report.models.length === 0 ? "Ninguno" : `${report.models.length} cargado${report.models.length === 1 ? "" : "s"}`}
+            {total && size(total) ? ` · ≈ ${size(total)}` : ""}
           </span>
         )}
         {busy && <Spinner />}
@@ -131,11 +134,13 @@ export function LoadedModelsPanel() {
                   {m.inUse ? `en uso por: ${m.inUseBy}` : m.autoReleaseSecs > 0 ? `libre; se libera sola tras ${Math.round(m.autoReleaseSecs / 60)} min sin usar` : "libre"}
                 </p>
               </div>
-              <div className="shrink-0 text-right text-[11px] tabular-nums text-zinc-500">
-                <div>RAM {formatBytes(m.memory.ramBytes)}</div>
-                <div>VRAM {formatBytes(m.memory.vramBytes)}</div>
-              </div>
-              {!m.inUseBy?.startsWith("Grabación") && (
+              {m.memory && size(m.memory) && (
+                <div className="shrink-0 text-right text-[11px] tabular-nums text-zinc-500" title="Medido al cargar el modelo (aproximado)">
+                  {m.memory.ramBytes > 0 && <div>≈ RAM {formatBytes(m.memory.ramBytes)}</div>}
+                  {m.memory.vramBytes > 0 && <div>≈ VRAM {formatBytes(m.memory.vramBytes)}</div>}
+                </div>
+              )}
+              {m.inUseBy !== "Grabación en curso" && (
                 <button type="button" className="btn btn-sm shrink-0" onClick={() => void unload(m)} disabled={busy}>
                   <Download className="h-3.5 w-3.5 rotate-180" /> Descargar de memoria
                 </button>

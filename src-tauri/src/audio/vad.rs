@@ -207,13 +207,30 @@ impl SileroVad {
         samples_16k: &[f32],
         config: &VadConfig,
     ) -> Result<Vec<SpeechSegment>, AppError> {
+        self.segment_audio_with_progress(samples_16k, config, &mut |_| Ok(()))
+    }
+
+    /// Like `segment_audio`, reporting the share of the audio analysed (0 to 1) about
+    /// twice a second's worth of frames; the callback may stop it with an error (cancel).
+    pub fn segment_audio_with_progress(
+        &mut self,
+        samples_16k: &[f32],
+        config: &VadConfig,
+        progress: &mut dyn FnMut(f32) -> Result<(), AppError>,
+    ) -> Result<Vec<SpeechSegment>, AppError> {
         self.reset();
         if samples_16k.is_empty() {
             return Ok(Vec::new());
         }
 
+        let total = samples_16k.len().div_ceil(SILERO_FRAME_SAMPLES).max(1);
+        // About every 30 s of audio: frequent enough for a smooth bar, cheap enough to ignore.
+        let report_every = (30 * TARGET_SAMPLE_RATE as usize / SILERO_FRAME_SAMPLES).max(1);
         let mut probs = Vec::with_capacity(samples_16k.len() / SILERO_FRAME_SAMPLES + 1);
-        for chunk in samples_16k.chunks(SILERO_FRAME_SAMPLES) {
+        for (i, chunk) in samples_16k.chunks(SILERO_FRAME_SAMPLES).enumerate() {
+            if i % report_every == 0 {
+                progress(i as f32 / total as f32)?;
+            }
             if chunk.len() == SILERO_FRAME_SAMPLES {
                 probs.push(self.process_frame(chunk)?);
             } else {

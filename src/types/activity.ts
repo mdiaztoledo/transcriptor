@@ -40,14 +40,15 @@ export interface LoadedModel {
   name: string;
   inUse: boolean;
   inUseBy: string | null;
-  memory: { ramBytes: number; vramBytes: number };
+  /** Measured when the model was loaded; null when it could not be measured. */
+  memory: { ramBytes: number; vramBytes: number } | null;
   autoReleaseSecs: number;
   gpu: boolean;
 }
 
 export interface MemoryReport {
   models: LoadedModel[];
-  total: { ramBytes: number; vramBytes: number };
+  total: { ramBytes: number; vramBytes: number } | null;
 }
 
 export interface UnloadCheck {

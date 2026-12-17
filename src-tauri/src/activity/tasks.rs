@@ -110,11 +110,10 @@ fn run_retranscribe(
     let key_take = key.clone();
     let key_back = key.clone();
     let key_reload = key.clone();
-    let holder_name = model_path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo").to_string();
     let holder_ctl = Arc::clone(control);
     let mut take = move || {
         let e = cache_take.take_or_load(&key_take)?;
-        holder_ctl.set_holding(Some(holder_name.clone()));
+        holder_ctl.set_holding(Some(key_take.clone()));
         Ok(e)
     };
     let mut between = move |engine: &mut Box<dyn SttEngine>| -> Result<(), AppError> {
@@ -215,6 +214,7 @@ fn run_gaps(
     tracker.audio_known(gaps_ms);
     let cache = Arc::clone(&state.engine_cache);
     let mut engine = cache.take_or_load(&key)?;
+    control.set_holding(Some(key.clone()));
     let rate = u64::from(crate::audio::TARGET_SAMPLE_RATE);
     tracker.transcription_starts();
     tracker.transcribing(0, gaps_ms);
@@ -344,11 +344,10 @@ fn run_import(
     let ctl = Arc::clone(control);
     let stop = Arc::clone(&state.activity_stop);
     // The engine comes from the cache when it is the same model (no second load).
-    let holder_name = model_path.file_name().and_then(|n| n.to_str()).unwrap_or("modelo").to_string();
     let holder_ctl = Arc::clone(control);
     let mut take = move || {
         let e = cache_take.take_or_load(&key_take)?;
-        holder_ctl.set_holding(Some(holder_name.clone()));
+        holder_ctl.set_holding(Some(key_take.clone()));
         Ok(e)
     };
     // Between fragments: wait while paused or while a recording uses the model; leave

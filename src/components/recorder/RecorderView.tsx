@@ -79,7 +79,6 @@ export function RecorderView() {
 
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const textMode = usePerformanceStore(effectiveTextMode);
   const wantsLive = textMode !== "off";
   /** Files picked and waiting for the user to confirm how to import them. */
@@ -416,13 +415,11 @@ export function RecorderView() {
                   <span>Guardar el audio para poder reproducirlo después</span>
                 </label>
                 {!recordOnly && (
-                  <div className={performanceMode ? "opacity-50" : ""}>
+                  <div>
                     <p className="mb-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">Cómo se muestra el texto</p>
                     <TextModeSwitch value={textMode} onChange={(m) => usePerformanceStore.getState().setTextMode(m)} />
                     <p className="mt-1 text-[11px] text-zinc-500">
-                      {performanceMode
-                        ? "El modo rendimiento oculta el texto."
-                        : textMode === "live"
+                      {textMode === "live"
                           ? "El texto aparece mientras se habla. Es lo que más trabajo da al equipo."
                           : textMode === "phrases"
                             ? "Cada frase aparece entera al terminarla. El modelo no calcula borradores: va mucho más desahogado."
@@ -571,16 +568,14 @@ export function RecorderView() {
             )}
           </div>
 
-          {performanceMode ? (
-            <div className="flex-1 text-[11px] text-zinc-400">Modo rendimiento: sin canales ni texto en vivo.</div>
-          ) : audio.showMeters && monitoring ? (
+          {audio.showMeters && monitoring ? (
             <AudioMeters showMic={showMic} showOther={showOutput || showProcess} otherLabel={showProcess ? "Aplicación" : "Los demás"} />
           ) : (
             <div className="flex-1 text-[11px] text-zinc-400">
               {audio.showMeters ? "Los canales se ven al grabar o con «Probar audio»." : ""}
             </div>
           )}
-          {!performanceMode && (
+          {(
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -644,12 +639,11 @@ export function RecorderView() {
           <Banner
             tone="warning"
             action={
-              !audio.showMeters || performanceMode ? (
+              !audio.showMeters ? (
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    usePerformanceStore.getState().setPerformanceMode(false);
                     audio.setShowMeters(true);
                   }}
                 >
@@ -712,7 +706,7 @@ export function RecorderView() {
           </Banner>
         )}
 
-        {wantsLive ? <LiveTranscriptPane /> : <QuietTranscriptNotice performanceMode={performanceMode} />}
+        {wantsLive ? <LiveTranscriptPane /> : <QuietTranscriptNotice />}
       </div>
     </div>
   );
