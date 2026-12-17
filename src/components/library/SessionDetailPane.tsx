@@ -34,6 +34,7 @@ import { useAiStore } from "../../stores/useAiStore";
 import { useAppStore } from "../../stores/useAppStore";
 import { useLibraryStore } from "../../stores/useLibraryStore";
 import { useJobsStore } from "../../stores/useJobsStore";
+import { useActivityStore } from "../../stores/useActivityStore";
 import { JobProgressBar } from "../ui/JobProgressBar";
 import { FolderChoice } from "../ui/FolderChoice";
 import { listSessionTranscripts } from "../../lib/tauri";
@@ -745,6 +746,12 @@ export function SessionDetailPane() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const sessionId = activeDetail?.session.id ?? null;
+  // Tasks of this session in the activity queue (waiting or running).
+  const activityOpen = useActivityStore((s) => s.open);
+  const queuedHere = useMemo(
+    () => activityOpen.filter((t) => t.sessionId === sessionId),
+    [activityOpen, sessionId]
+  );
 
   useEffect(() => {
     setEditingTitle(false);
@@ -1089,6 +1096,23 @@ export function SessionDetailPane() {
             Transcripción incompleta: {gaps.length === 1 ? "hay 1 tramo" : `hay ${gaps.length} tramos`} (
             {formatDuration(gaps.reduce((t, g) => t + (g.endMs - g.startMs), 0))}) grabados sin transcribir.
             {session.audioPath ? " El audio está guardado, así que puedes completarlos cuando quieras." : " Esta sesión no tiene audio guardado."}
+          </Banner>
+        </div>
+      )}
+
+      {queuedHere.length > 0 && (
+        <div className="shrink-0 px-4 pt-2">
+          <Banner
+            tone="info"
+            action={
+              <button type="button" className="btn btn-sm" onClick={() => useAppStore.getState().setActiveSection("activity")}>
+                Ver en Actividad
+              </button>
+            }
+          >
+            {queuedHere.some((t) => t.status === "running")
+              ? "Esta sesión se está transcribiendo en segundo plano. Puedes seguirla o cancelarla desde Actividad."
+              : `Esta sesión espera su turno en Actividad (${queuedHere.length === 1 ? "una tarea" : `${queuedHere.length} tareas`}).`}
           </Banner>
         </div>
       )}

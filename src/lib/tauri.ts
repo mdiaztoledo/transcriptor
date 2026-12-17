@@ -549,6 +549,30 @@ export const forecastRetranscribe = (sessionId: string, modelId: string) =>
   invoke<RetranscribeForecast>("forecast_retranscribe", { sessionId, modelId });
 export const forecastGaps = (sessionId: string, modelId: string) =>
   invoke<RetranscribeForecast>("forecast_gaps", { sessionId, modelId });
+// --- Activity queue ---
+import type { ActivityList, ActivityLoad, ActivityTask } from "../types/activity";
+export type { ActivityList, ActivityLoad, ActivityTask };
+export const listActivity = () => invoke<ActivityList>("list_activity");
+export const setQueuePaused = (paused: boolean) => invoke<boolean>("set_queue_paused", { paused });
+export const moveActivity = (id: string, to: number) => invoke<void>("move_activity", { id, to });
+export const cancelActivity = (id: string) => invoke<void>("cancel_activity", { id });
+export const clearActivityHistory = () => invoke<number>("clear_activity_history");
+export const activityLoad = () => invoke<ActivityLoad>("activity_load");
+export const enqueueImport = (options: ImportOptions) => invoke<ActivityTask>("enqueue_import", { options });
+export const enqueueRetranscribe = (params: { sessionId: string; modelId: string; language?: string | null; initialPrompt?: string | null; enableDiarization?: boolean }) =>
+  invoke<ActivityTask>("enqueue_retranscribe", { params: { ...params, language: params.language ?? null, initialPrompt: params.initialPrompt ?? null, enableDiarization: params.enableDiarization ?? false } });
+export const enqueueGaps = (params: { sessionId: string; modelId: string; language?: string | null; initialPrompt?: string | null }) =>
+  invoke<ActivityTask>("enqueue_gaps", { params: { ...params, language: params.language ?? null, initialPrompt: params.initialPrompt ?? null, enableDiarization: false } });
+// --- Models in memory ---
+import type { LoadedModel, MemoryReport, UnloadCheck } from "../types/activity";
+export type { LoadedModel, MemoryReport, UnloadCheck };
+export const loadedModels = () => invoke<MemoryReport>("loaded_models");
+export const checkUnloadTranscription = () => invoke<UnloadCheck>("check_unload_transcription");
+export const unloadTranscriptionModel = () => invoke<boolean>("unload_transcription_model");
+export const unloadLocalAiModel = () => invoke<void>("unload_local_ai_model");
+export const onActivityChanged = (callback: (id: string) => void) =>
+  listen<string>("activity:changed", (ev) => callback(ev.payload));
+
 export const cancelJob = (jobId: string) => invoke<boolean>("cancel_job", { jobId });
 
 export async function importAndTranscribeMedia(jobId: string, options: ImportOptions): Promise<ImportedTranscriptionResult> {

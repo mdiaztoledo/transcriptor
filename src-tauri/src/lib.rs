@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod activity;
 pub mod ai;
 pub mod audio;
 pub mod commands;
@@ -8,6 +9,7 @@ pub mod desktop;
 pub mod error;
 pub mod export;
 pub mod jobs;
+pub mod memory;
 pub mod models;
 mod jobobject;
 pub mod paths;
@@ -72,6 +74,9 @@ use crate::commands::transcripts::{
     delete_session_transcript, get_session_transcript, list_session_transcripts, preview_transcript_file,
     preview_transcript_text, promote_session_transcript, review_transcript_differences, update_session_transcript,
 };
+use crate::commands::activity::{
+    cancel_activity, clear_activity_history, enqueue_import, enqueue_gaps, enqueue_retranscribe, list_activity, move_activity, set_queue_paused,
+};
 use crate::commands::setup::{get_setup_completed, plan_setup, set_setup_completed};
 use crate::commands::system::{get_system_status, refresh_hardware_report, AppState};
 use crate::db::Database;
@@ -116,6 +121,12 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
     let mut db = Database::open(&db_path)?;
     clean_partial_conversions(&audio_dir);
     recover_stuck_sessions(&db, &audio_dir);
+    // A task that was running when the app closed goes back to the queue, which starts
+    // paused: the user decides whether to continue, keep it paused, or cancel it.
+    let interrupted = db.requeue_interrupted_activity().unwrap_or(0);
+    if interrupted > 0 {
+        info!(tasks = interrupted, "Actividades interrumpidas devueltas a la cola");
+    }
     purge_expired_trash(&mut db, &audio_dir);
     if let Ok(retention) = db.apply_audio_retention(&audio_dir) {
         if retention.files_removed > 0 {
@@ -150,6 +161,9 @@ fn initialize_app_state(app: &tauri::App) -> Result<AppState, AppError> {
         live_pipeline: Arc::new(LivePipelineManager::new()),
         ai_streams: Arc::new(AiStreamRegistry::new()),
         jobs: Arc::new(jobs::JobRegistry::default()),
+        engine_cache: Arc::new(stt::engine_cache::EngineCache::default()),
+        queue: Arc::new(activity::QueueControl::default()),
+        activity_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         local_llm: Arc::new(LocalLlmServer::new()),
         default_data_dir,
         app_data_dir,
@@ -247,6 +261,16 @@ pub fn run() {
                 .get_app_settings()?;
             app.manage(state);
             desktop::setup_system_tray(app)?;
+            // A queue left over from the last run waits for the user (paused), not started.
+            let leftover = app.state::<AppState>().db.lock().ok().and_then(|db| db.list_open_activity().ok()).map(|l| !l.is_empty()).unwrap_or(false);
+            if leftover {
+                app.state::<AppState>().queue.set_paused(true);
+            }
+            crate::activity::worker::spawn(
+                app.handle().clone(),
+                app.state::<AppState>().queue.clone(),
+                app.state::<AppState>().activity_stop.clone(),
+            );
             app.state::<AppState>().audio.set_app_handle(app.handle().clone());
             desktop::apply_startup_visibility(app.handle(), &settings);
             if let Err(err) = desktop::register_app_shortcuts(app.handle(), &settings) {
@@ -347,6 +371,19 @@ pub fn run() {
             set_live_mic_muted,
             add_live_quick_bookmark,
             set_live_preview,
+            list_activity,
+            crate::commands::memory::loaded_models,
+            crate::commands::memory::check_unload_transcription,
+            crate::commands::memory::unload_transcription_model,
+            crate::commands::memory::unload_local_ai_model,
+            crate::commands::activity_check::activity_load,
+            set_queue_paused,
+            move_activity,
+            cancel_activity,
+            clear_activity_history,
+            enqueue_import,
+            enqueue_retranscribe,
+            enqueue_gaps,
             get_live_status,
             get_live_segments,
             import_and_transcribe_media,

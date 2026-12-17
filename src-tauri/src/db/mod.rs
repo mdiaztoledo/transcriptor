@@ -1,3 +1,5 @@
+
+pub mod activity;
 pub mod ai;
 pub mod lifecycle;
 pub mod migrations;

@@ -3,6 +3,9 @@ import { persist } from "zustand/middleware";
 import { uiStorage } from "../lib/persist";
 import { newJobId, useJobsStore } from "./useJobsStore";
 import { usePerformanceStore, wantsDrafts } from "./usePerformanceStore";
+import { useActivityStore } from "./useActivityStore";
+import { useRecordingConflict } from "./useRecordingConflict";
+import { enqueueGaps } from "../lib/tauri";
 import {
   addLiveQuickBookmark,
   cancelJob,
@@ -129,6 +132,17 @@ export const DEFAULT_VAD: VadConfig = {
 
 /** Set by «Cancelar» while a batch import runs. */
 let importCancelled = false;
+/** Set while the user has chosen how to record with activity in progress (one start). */
+let recordingDecided = false;
+export function markRecordingDecided() {
+  recordingDecided = true;
+}
+
+/** Set when a recording was started as «solo audio, transcribir después en la cola». */
+export let queueAudioAfterRecording = false;
+export function setQueueAudioAfterRecording(on: boolean) {
+  queueAudioAfterRecording = on;
+}
 
 export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
   persist(
@@ -236,6 +250,13 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
       startLive: async (capture) => {
         const state = get();
         if (state.toggling || state.status.active) return;
+        // Work in the activity queue would compete with the recording: the user decides
+        // first, from any place that starts a recording (keyboard shortcut, tray, screen).
+        if (!recordingDecided && !state.recordOnly && useActivityStore.getState().open.length > 0) {
+          useRecordingConflict.getState().ask(capture);
+          return;
+        }
+        recordingDecided = false;
         if (!state.selectedModelId && !state.recordOnly) {
           set({
             error:
@@ -272,6 +293,24 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
         set({ toggling: true, error: null });
         try {
           const summary = await stopLiveTranscription();
+          // The queue paused for this recording resumes now; a queue the user paused stays paused.
+          const act = useActivityStore.getState();
+          if (act.resumeAfterRecording) {
+            act.setResumeAfterRecording(false);
+            // A failed resume is shown by the activity screen; it must not break stopping.
+            void act.pause(false).catch(() => {});
+          }
+          // «Solo grabar y encolar»: the audio just saved is transcribed by the queue.
+          const sid = summary.sessionId;
+          if (sid && summary.audioPath) {
+            const wants = queueAudioAfterRecording;
+            queueAudioAfterRecording = false;
+            if (wants) {
+              void enqueueGaps({ sessionId: sid, modelId: get().selectedModelId, language: get().language })
+                .catch(() => {})
+                .finally(() => void useActivityStore.getState().refresh());
+            }
+          }
           set({
             status: {
               ...DEFAULT_STATUS,
@@ -420,7 +459,8 @@ export const useLiveTranscriptStore = create<LiveTranscriptStoreState>()(
         language: s.language,
         initialPrompt: s.initialPrompt,
         saveAudio: s.saveAudio,
-        recordOnly: s.recordOnly,
+        // recordOnly is not kept: a «solo audio» chosen for one recording must not turn
+        // every later recording into an audio-only one.
         enableDiarization: s.enableDiarization,
         vadConfig: s.vadConfig,
       }),

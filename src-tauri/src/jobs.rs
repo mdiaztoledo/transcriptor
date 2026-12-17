@@ -339,6 +339,20 @@ impl JobRegistry {
         flag
     }
 
+    /// The cancel flag of a job (registered before the job starts), creating it if it is
+    /// not there yet. Used by the activity queue, so a cancel during setup is honoured.
+    pub fn flag_of(&self, job_id: &str) -> CancelFlag {
+        if let Ok(mut g) = self.jobs.lock() {
+            if let Some((f, _)) = g.get(job_id) {
+                return f.clone();
+            }
+            let flag = CancelFlag::default();
+            g.insert(job_id.to_string(), (flag.clone(), None));
+            return flag;
+        }
+        CancelFlag::default()
+    }
+
     pub fn cancel(&self, job_id: &str) -> bool {
         self.jobs
             .lock()

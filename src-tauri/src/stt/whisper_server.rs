@@ -141,6 +141,13 @@ impl WhisperServerEngine {
     }
 }
 
+impl WhisperServerEngine {
+    /// Process id of the running server (to measure its memory).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
+    }
+}
+
 impl Drop for WhisperServerEngine {
     fn drop(&mut self) {
         self.unload_model();
@@ -323,6 +330,10 @@ impl SttEngine for WhisperServerEngine {
         self.port = port;
         self.loaded_path = Some(model_path.to_path_buf());
         Ok(())
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        self.pid()
     }
 
     fn unload_model(&mut self) {

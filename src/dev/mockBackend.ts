@@ -144,6 +144,41 @@ export function installMockBackend() {
       case "adopt_orphan_audio":
       case "remove_sessions_audio_to_trash":
         return { done: (a.paths as unknown[] | undefined)?.length ?? (a.sessionIds as unknown[] | undefined)?.length ?? 0, failed: 0, bytes: 58_100_000 };
+      case "list_activity":
+        return {
+          open: [
+            { id: "a1", kind: "retranscribe", label: "Comité de producto semanal", sessionId: "s1", status: "running", position: 0, message: "Transcribiendo", resultSessionId: null, createdAt: iso(3), startedAt: iso(2), finishedAt: null },
+            { id: "a2", kind: "import", label: "reunion-cliente.m4a", sessionId: null, status: "queued", position: 1, message: "", resultSessionId: null, createdAt: iso(2), startedAt: null, finishedAt: null },
+            { id: "a3", kind: "gaps", label: "Llamada con Acme", sessionId: "s2", status: "queued", position: 2, message: "", resultSessionId: null, createdAt: iso(1), startedAt: null, finishedAt: null },
+          ],
+          history: [
+            { id: "h1", kind: "import", label: "nota-de-voz.mp3", sessionId: null, status: "done", position: 0, message: "54 fragmentos transcritos.", resultSessionId: "s3", createdAt: iso(60), startedAt: iso(59), finishedAt: iso(58) },
+            { id: "h2", kind: "import", label: "entrevista.wav", sessionId: null, status: "failed", position: 0, message: "No se pudo decodificar el archivo.", resultSessionId: null, createdAt: iso(90), startedAt: iso(89), finishedAt: iso(88) },
+          ],
+          paused: false,
+          runningId: "a1",
+        };
+      case "loaded_models":
+        return {
+          models: [
+            { kind: "transcription", name: "ggml-small.bin", inUse: true, inUseBy: "Volver a transcribir", memory: { ramBytes: 309_000_000, vramBytes: 917_000_000 }, autoReleaseSecs: 300, gpu: true },
+            { kind: "local-ai", name: "Qwen 3.5 4B", inUse: false, inUseBy: null, memory: { ramBytes: 1_200_000_000, vramBytes: 3_100_000_000 }, autoReleaseSecs: 0, gpu: true },
+          ],
+          total: { ramBytes: 1_509_000_000, vramBytes: 4_017_000_000 },
+        };
+      case "check_unload_transcription":
+        return { inUse: true, task: "Volver a transcribir" };
+      case "unload_transcription_model":
+      case "unload_local_ai_model":
+        return true;
+      case "activity_load":
+        return { queuedTranscriptions: 3, runningTranscription: true, transcriptionModelLoaded: "ggml-small.bin", localAiLoaded: null, localAiBusy: false, conflicts: true };
+      case "set_queue_paused":
+        return Boolean(a.paused);
+      case "move_activity":
+      case "cancel_activity":
+      case "clear_activity_history":
+        return null;
       case "forecast_gaps":
         return { audioMs: 420_000, estimateMs: 61_000, estimateIsLearned: true };
       case "set_live_preview":

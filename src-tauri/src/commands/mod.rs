@@ -1,7 +1,10 @@
+pub mod activity;
+pub mod activity_check;
 pub mod ai;
 pub mod audio;
 pub mod audio_files;
 pub mod library;
+pub mod memory;
 pub mod models;
 pub mod rag;
 pub mod settings;

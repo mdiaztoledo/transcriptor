@@ -27,6 +27,8 @@ import { Banner, Field, Segmented, Spinner } from "../ui/primitives";
 import { TagChoice } from "../ui/TagChoice";
 import { FolderChoice } from "../ui/FolderChoice";
 import { ImportFromFileButton } from "./ImportFromFileButton";
+import { useActivityStore } from "../../stores/useActivityStore";
+
 import { LiveTranscriptPane } from "./LiveTranscriptPane";
 import { AudioMeters } from "./AudioMeters";
 import { QuietTranscriptNotice } from "./QuietTranscriptNotice";
@@ -76,6 +78,7 @@ export function RecorderView() {
   );
 
   const [showAdvanced, setShowAdvanced] = useState(false);
+
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const textMode = usePerformanceStore(effectiveTextMode);
   const wantsLive = textMode !== "off";
@@ -151,6 +154,12 @@ export function RecorderView() {
       void live.stopLive();
       return;
     }
+    // Activity in progress that would compete with the recording: the store asks first.
+    await beginRecording(false);
+  };
+
+  /** Starts the recording. `pausedQueue` is set when the queue was paused for it. */
+  const beginRecording = async (pausedQueue: boolean) => {
     // Let the old capture finish before a new one opens the same devices. If it cannot
     // be stopped, still try to start: the backend reports a real problem by itself.
     if (captureStatus.active) {
@@ -161,6 +170,10 @@ export function RecorderView() {
       }
     }
     void live.startLive(config);
+    if (pausedQueue) {
+      // The queue resumes when the recording stops.
+      useActivityStore.getState().setResumeAfterRecording(true);
+    }
   };
 
   return (

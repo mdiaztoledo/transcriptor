@@ -23,7 +23,7 @@ use crate::stt::pipeline::{
 use crate::stt::sherpa_engine::SherpaDiarizer;
 use crate::stt::TranscribeOptions;
 
-fn resolve_diarization_paths(
+pub(crate) fn resolve_diarization_paths(
     state: &AppState,
     enable: bool,
 ) -> Result<Option<(PathBuf, PathBuf)>, AppError> {
@@ -58,7 +58,7 @@ fn resolve_diarization_paths(
     Ok(Some((seg, emb)))
 }
 
-fn should_use_gpu(state: &AppState) -> Result<bool, AppError> {
+pub(crate) fn should_use_gpu(state: &AppState) -> Result<bool, AppError> {
     let hw = state
         .hardware
         .lock()
@@ -191,6 +191,22 @@ pub async fn start_live_transcription(
     let db_arc = Arc::clone(&state.db);
     let cleanup_db = Arc::clone(&state.db);
     let sid_clone = session_id.clone();
+    // The model the queue kept in memory is reused when it is the same one (no second
+    // load). Otherwise the recording loads its own, as before.
+    let preloaded = if config.record_only {
+        None
+    } else {
+        let key = crate::stt::engine_cache::EngineKey::new(model_engine, &model_path, use_gpu);
+        state.engine_cache.take(&key)
+    };
+    // When the recording stops, its model goes back to the queue's cache (same key only).
+    let reuse_key = crate::stt::engine_cache::EngineKey::new(model_engine, &model_path, use_gpu);
+    if config.record_only {
+        // A record-only recording holds no model: nothing must be handed back for it.
+        state.live_pipeline.clear_reuse();
+    } else {
+        state.live_pipeline.set_reuse(Arc::clone(&state.engine_cache), reuse_key);
+    }
 
     let start_res = tokio::task::spawn_blocking({
         let app_clone = app.clone();
@@ -207,6 +223,7 @@ pub async fn start_live_transcription(
                 Some(sid_clone),
                 Some(db_arc),
                 audio_output_path,
+                preloaded,
             )
         }
     })
@@ -592,7 +609,7 @@ pub async fn import_audio_only(
 }
 
 /// What the user chose for one imported file.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportOptions {
     pub file_path: String,

@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 use crate::ai::prompts::builtin_prompt_templates;
 use crate::error::AppError;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 9;
+pub const LATEST_SCHEMA_VERSION: i64 = 10;
 
 const MIGRATION_0_NAME: &str = "initial_bootstrap";
 const MIGRATION_1_NAME: &str = "phase4_core_schema_fts5_vec";
@@ -16,6 +16,7 @@ const MIGRATION_6_NAME: &str = "v0_4_documents_fts_quick_summary";
 const MIGRATION_7_NAME: &str = "v0_5_audio_formats_acceleration_gaps";
 const MIGRATION_8_NAME: &str = "v0_7_library_conversations_local_rag_default";
 const MIGRATION_9_NAME: &str = "v0_9_supporting_transcripts";
+const MIGRATION_10_NAME: &str = "v0_10_activity_queue";
 
 /// Applies all pending database migrations idempotently inside transactions.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -29,6 +30,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migration_7(conn)?;
     apply_migration_8(conn)?;
     apply_migration_9(conn)?;
+    apply_migration_10(conn)?;
     Ok(())
 }
 
@@ -571,6 +573,39 @@ fn apply_migration_8(conn: &mut Connection) -> Result<(), AppError> {
         params![now],
     )?;
     record_migration(&tx, 8, MIGRATION_8_NAME)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// v0.10: the activity queue and its history. A queued task is only its parameters
+/// (JSON), so it survives closing the app and can be resumed on the next start.
+fn apply_migration_10(conn: &mut Connection) -> Result<(), AppError> {
+    if is_migration_applied(conn, 10)? {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS activity_tasks (
+            id TEXT PRIMARY KEY,
+            -- import | retranscribe | gaps
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL,
+            session_id TEXT,
+            params_json TEXT NOT NULL,
+            -- queued | running | done | failed | cancelled
+            status TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            message TEXT NOT NULL DEFAULT '',
+            result_session_id TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_activity_status ON activity_tasks(status, position);
+        ",
+    )?;
+    record_migration(&tx, 10, MIGRATION_10_NAME)?;
     tx.commit()?;
     Ok(())
 }

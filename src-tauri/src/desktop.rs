@@ -175,6 +175,16 @@ pub fn shutdown_app(app: &AppHandle) {
         // The transcription of what was said just before quitting is still being saved
         // by a background thread: let it finish before the process ends.
         state.live_pipeline.wait_for_drains();
+        // The activity queue: nothing new starts, the running task stops at its next
+        // fragment (its result is not saved, so it is queued again on the next start).
+        state.activity_stop.store(true, std::sync::atomic::Ordering::Release);
+        state.queue.notify();
+        for _ in 0..40 {
+            if state.queue.running().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
         state.local_llm.stop();
         handle.exit(0);
     });

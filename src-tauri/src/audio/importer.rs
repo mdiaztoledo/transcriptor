@@ -325,6 +325,52 @@ pub fn transcribe_samples_range(
     Ok(out)
 }
 
+/// Transcribes the speech fragments with `engine`, reporting progress and calling
+/// `between` (pause/cancel hook) before each fragment.
+#[allow(clippy::too_many_arguments)]
+fn transcribe_chunks(
+    engine: &mut Box<dyn crate::stt::SttEngine>,
+    speech_chunks: Vec<SpeechSegment>,
+    speech_total_ms: u64,
+    diarization_used: bool,
+    diarized_spans: &[DiarizedSpan],
+    options: &TranscribeOptions,
+    mut progress: Option<&mut crate::jobs::JobTracker>,
+    mut between: Option<&mut BetweenFragments<'_>>,
+) -> Result<Vec<ImportedTranscriptSegment>, AppError> {
+    if let Some(p) = progress.as_deref_mut() {
+        p.cancel.check()?;
+        p.transcription_starts();
+        p.transcribing(0, speech_total_ms);
+    }
+    let mut segments = Vec::new();
+    let mut done_ms = 0_u64;
+    for chunk in speech_chunks {
+        if let Some(p) = progress.as_deref() {
+            p.cancel.check()?;
+        }
+        if let Some(b) = between.as_mut() {
+            b(engine)?;
+        }
+        let chunk_ms = chunk.end_ms.saturating_sub(chunk.start_ms);
+        let raw_segs = engine.transcribe_segment(&chunk.samples, chunk.start_ms, options)?;
+        for seg in raw_segs {
+            // Without diarization there is nobody to tell apart: no label at all.
+            let speaker_label = if diarization_used {
+                resolve_speaker_label(diarized_spans, seg.start_ms, seg.end_ms, "")
+            } else {
+                String::new()
+            };
+            segments.push(ImportedTranscriptSegment { start_ms: seg.start_ms, end_ms: seg.end_ms, speaker_label, text: seg.text });
+        }
+        done_ms = done_ms.saturating_add(chunk_ms);
+        if let Some(p) = progress.as_deref() {
+            p.transcribing(done_ms, speech_total_ms);
+        }
+    }
+    Ok(segments)
+}
+
 /// How the original audio of an import is kept.
 #[derive(Debug, Clone)]
 pub enum KeepAudio {
@@ -334,6 +380,22 @@ pub enum KeepAudio {
     Original(std::path::PathBuf),
     /// Convert it to the format and bitrate chosen in Settings.
     Optimised(crate::audio::codec::AudioOutput),
+}
+
+/// Where the transcription engine comes from, and what to do between fragments.
+/// The job queue gives its shared engine (so a recording can reuse it) and a hook that
+/// waits while the queue is paused.
+/// The hook called before each fragment: may wait, and may stop the job with an error.
+pub type BetweenFragments<'a> = dyn FnMut(&mut Box<dyn crate::stt::SttEngine>) -> Result<(), AppError> + 'a;
+
+pub struct EngineSource<'a> {
+    /// Gives the engine; called once, after the audio is decoded and analysed.
+    pub take: &'a mut dyn FnMut() -> Result<Box<dyn crate::stt::SttEngine>, AppError>,
+    /// Called between fragments with the engine: may wait (pause) or hand the engine
+    /// over and get it back. Returns an error to stop (cancel).
+    pub between: &'a mut BetweenFragments<'a>,
+    /// Receives the engine back when the job ends (done, failed or cancelled).
+    pub give_back: &'a mut dyn FnMut(Box<dyn crate::stt::SttEngine>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -347,7 +409,25 @@ pub fn transcribe_media_file(
     options: &TranscribeOptions,
     vad_config: &VadConfig,
     keep: &KeepAudio,
+    progress: Option<&mut crate::jobs::JobTracker>,
+) -> Result<ImportedTranscriptionResult, AppError> {
+    transcribe_media_file_with(media_path, model_id, model_engine, model_path, vad_model_path, diarizer, options, vad_config, keep, progress, None)
+}
+
+/// Like `transcribe_media_file`, with the engine (and the pauses) handled by `source`.
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_media_file_with(
+    media_path: &Path,
+    model_id: &str,
+    model_engine: ModelEngine,
+    model_path: &Path,
+    vad_model_path: Option<&Path>,
+    diarizer: Option<&SherpaDiarizer>,
+    options: &TranscribeOptions,
+    vad_config: &VadConfig,
+    keep: &KeepAudio,
     mut progress: Option<&mut crate::jobs::JobTracker>,
+    mut source: Option<EngineSource<'_>>,
 ) -> Result<ImportedTranscriptionResult, AppError> {
     let started = Instant::now();
     if let Some(p) = progress.as_deref() {
@@ -400,42 +480,25 @@ pub fn transcribe_media_file(
     let speech_total_ms: u64 = speech_chunks.iter().map(|c| c.end_ms.saturating_sub(c.start_ms)).sum();
 
     let vad_segments_count = speech_chunks.len();
-    let mut engine = create_engine_for_model(model_engine, model_path, options.use_gpu)?;
+    let (mut engine, mut between, give_back) = match source.take() {
+        Some(src) => ((src.take)()?, Some(src.between), Some(src.give_back)),
+        None => (create_engine_for_model(model_engine, model_path, options.use_gpu)?, None, None),
+    };
     let engine_id = engine.engine_id().to_string();
-    if let Some(p) = progress.as_deref_mut() {
-        p.cancel.check()?;
-        p.transcription_starts();
-        p.transcribing(0, speech_total_ms);
+    let outcome = transcribe_chunks(
+        &mut engine,
+        speech_chunks,
+        speech_total_ms,
+        diarization_used,
+        &diarized_spans,
+        options,
+        progress.as_deref_mut(),
+        between.as_mut().map(|b| &mut **b as &mut (dyn FnMut(&mut Box<dyn crate::stt::SttEngine>) -> Result<(), AppError> + '_)),
+    );
+    if let Some(give) = give_back {
+        give(engine);
     }
-
-    let mut segments = Vec::new();
-    let mut done_ms = 0_u64;
-    for chunk in speech_chunks {
-        if let Some(p) = progress.as_deref() {
-            p.cancel.check()?;
-        }
-        let chunk_ms = chunk.end_ms.saturating_sub(chunk.start_ms);
-        let raw_segs = engine.transcribe_segment(&chunk.samples, chunk.start_ms, options)?;
-        for seg in raw_segs {
-            // Without diarization there is nobody to tell apart: no label at all.
-            let speaker_label = if diarization_used {
-                resolve_speaker_label(&diarized_spans, seg.start_ms, seg.end_ms, "")
-            } else {
-                String::new()
-            };
-            segments.push(ImportedTranscriptSegment {
-                start_ms: seg.start_ms,
-                end_ms: seg.end_ms,
-                speaker_label,
-                text: seg.text,
-            });
-        }
-        done_ms = done_ms.saturating_add(chunk_ms);
-        if let Some(p) = progress.as_deref() {
-            p.transcribing(done_ms, speech_total_ms);
-        }
-    }
-
+    let mut segments = outcome?;
     // Written only now that the transcription worked: a cancelled or failed job must not
     // leave an orphan audio file behind.
     if let Some(p) = progress.as_deref() {
@@ -531,6 +594,115 @@ mod tests {
             keep,
             Some(tracker),
         )
+    }
+
+    /// Closing the app stops a running task at its next fragment, even when the queue is
+    /// not paused (the old wait-only check let it run on to the end).
+    #[test]
+    #[ignore = "needs whisper-tiny and silero VAD downloaded by the app"]
+    fn closing_the_app_stops_a_running_import_between_fragments() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let base = Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("com.transcriptor.app").join("models");
+        let tiny = base.join("ggml-tiny.bin");
+        let vad = base.join("silero_vad.onnx");
+        if !tiny.is_file() || !vad.is_file() {
+            return;
+        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let ctl = crate::activity::QueueControl::default(); // NOT paused
+        let closing = AtomicBool::new(false);
+        let fragments = AtomicUsize::new(0);
+        let mut take = || crate::stt::create_engine_for_model(ModelEngine::WhisperCpp, &tiny, false);
+        let mut between = |_engine: &mut Box<dyn crate::stt::SttEngine>| -> Result<(), AppError> {
+            let n = fragments.fetch_add(1, Ordering::SeqCst);
+            if n == 1 {
+                closing.store(true, Ordering::SeqCst);
+            }
+            if closing.load(Ordering::SeqCst) {
+                return Err(AppError::Stt("Cancelado.".into()));
+            }
+            let _ = &ctl;
+            Ok(())
+        };
+        let mut give_back = |_e: Box<dyn crate::stt::SttEngine>| {};
+        let src = EngineSource { take: &mut take, between: &mut between, give_back: &mut give_back };
+        let r = transcribe_media_file_with(
+            &fixture,
+            "whisper-tiny",
+            ModelEngine::WhisperCpp,
+            &tiny,
+            Some(&vad),
+            None,
+            &TranscribeOptions { use_gpu: false, ..TranscribeOptions::default() },
+            &VadConfig::default(),
+            &KeepAudio::No,
+            None,
+            Some(src),
+        );
+        assert!(r.is_err(), "a closing app stops the import");
+        println!("cierre: parada tras {} fragmentos", fragments.load(Ordering::SeqCst));
+    }
+
+    /// The queue's pause on a real model: the engine leaves memory while paused, comes
+    /// back on resume, and the import still ends with the same text.
+    /// `WHISPER_LOOP_MODEL` is ignored here; uses the app's tiny model and silero.
+    #[test]
+    #[ignore = "needs whisper-tiny and silero VAD downloaded by the app"]
+    fn a_paused_import_frees_the_model_and_finishes_after_resume() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let base = Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("com.transcriptor.app").join("models");
+        let tiny = base.join("ggml-tiny.bin");
+        let vad = base.join("silero_vad.onnx");
+        if !tiny.is_file() || !vad.is_file() {
+            return;
+        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("spanish_test.wav");
+        let ctl = std::sync::Arc::new(crate::activity::QueueControl::default());
+        let stop = AtomicBool::new(false);
+        let loads = AtomicUsize::new(0);
+        let pauses = AtomicUsize::new(0);
+        let opts = TranscribeOptions { use_gpu: false, ..TranscribeOptions::default() };
+        let mut take = || {
+            loads.fetch_add(1, Ordering::SeqCst);
+            crate::stt::create_engine_for_model(ModelEngine::WhisperCpp, &tiny, false)
+        };
+        let mut between = |engine: &mut Box<dyn crate::stt::SttEngine>| -> Result<(), AppError> {
+            // Pause once, before the second fragment: the engine is released and reloaded.
+            if pauses.fetch_add(1, Ordering::SeqCst) == 1 {
+                ctl.set_paused(true);
+                engine.unload_model();
+                assert!(!engine.is_loaded(), "a paused queue has no model in memory");
+                let resume = std::sync::Arc::clone(&ctl);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    resume.set_paused(false);
+                });
+                if !ctl.wait_while_waiting(&stop, &crate::jobs::CancelFlag::default()) {
+                    return Err(AppError::Stt("Cancelado.".into()));
+                }
+                *engine = crate::stt::create_engine_for_model(ModelEngine::WhisperCpp, &tiny, false)?;
+            }
+            Ok(())
+        };
+        let mut give_back = |_e: Box<dyn crate::stt::SttEngine>| {};
+        let src = EngineSource { take: &mut take, between: &mut between, give_back: &mut give_back };
+        let r = transcribe_media_file_with(
+            &fixture,
+            "whisper-tiny",
+            ModelEngine::WhisperCpp,
+            &tiny,
+            Some(&vad),
+            None,
+            &opts,
+            &VadConfig::default(),
+            &KeepAudio::No,
+            None,
+            Some(src),
+        )
+        .expect("the paused import finishes");
+        assert!(loads.load(Ordering::SeqCst) >= 1);
+        assert!(r.full_text.to_lowercase().contains("prueba"), "text after the pause: {}", r.full_text);
+        println!("pausa real: {} fragmentos tras reanudar", r.segments.len());
     }
 
     #[test]

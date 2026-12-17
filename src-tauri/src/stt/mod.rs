@@ -1,3 +1,4 @@
+pub mod engine_cache;
 pub mod hardware;
 pub mod pipeline;
 pub mod sherpa_engine;
@@ -66,6 +67,10 @@ pub trait SttEngine: Send {
     fn loaded_model_path(&self) -> Option<&Path>;
     fn load_model(&mut self, model_path: &Path, use_gpu: bool) -> Result<(), AppError>;
     fn unload_model(&mut self);
+    /// Process that holds the model, when it runs outside this one (GPU servers).
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
     fn transcribe_segment(
         &mut self,
         samples_16k: &[f32],

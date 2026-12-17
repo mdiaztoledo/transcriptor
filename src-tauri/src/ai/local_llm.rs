@@ -128,6 +128,11 @@ impl LocalLlmServer {
         }
     }
 
+    /// Process id of the running local server (to measure its memory).
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.try_lock().ok().and_then(|g| g.as_ref().map(|s| s.child.id()))
+    }
+
     pub fn status(&self, models_dir: &Path) -> LocalLlmStatus {
         // Never wait: `ensure_running` holds this lock while a model loads (up to
         // minutes), and the UI polls this from the main thread.

@@ -75,6 +75,7 @@ export type AppSection =
   | "library"
   | "models"
   | "ai"
+  | "activity"
   | "settings";
 
 export type ThemePreference = "system" | "light" | "dark";

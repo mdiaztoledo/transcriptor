@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { newJobId, useJobsStore } from "./useJobsStore";
+import { useActivityStore } from "./useActivityStore";
+import { enqueueGaps, enqueueRetranscribe } from "../lib/tauri";
 import {
   archiveSessions,
   deleteSessionsAudio,
@@ -133,6 +135,15 @@ interface LibraryStoreState {
   }) => Promise<boolean>;
   /** Transcribes the stretches left without text (live transcription was stopped). */
   transcribeGaps: (params: { sessionId: string; modelId: string; language?: string | null }) => Promise<boolean>;
+  /** Same as `retranscribe`/`transcribeGaps` but run right away, outside the queue. */
+  retranscribeNow: (params: {
+    sessionId: string;
+    modelId: string;
+    language?: string | null;
+    initialPrompt?: string | null;
+    enableDiarization?: boolean;
+  }) => Promise<boolean>;
+  transcribeGapsNow: (params: { sessionId: string; modelId: string; language?: string | null }) => Promise<boolean>;
   refreshList: () => Promise<void>;
   setCollection: (collection: LibraryCollection) => Promise<void>;
   setTagFilter: (tagId: string | null) => Promise<void>;
@@ -423,6 +434,26 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     retranscribe: async (params) => {
+      // Queued in the activity list: it runs after what is already waiting, and can be
+      // paused, reordered or cancelled from there. The session shows the state meanwhile.
+      try {
+        await enqueueRetranscribe({
+          sessionId: params.sessionId,
+          modelId: params.modelId,
+          language: params.language ?? null,
+          initialPrompt: params.initialPrompt ?? null,
+          enableDiarization: params.enableDiarization ?? false,
+        });
+        void useActivityStore.getState().refresh();
+        set({ notice: "Añadida a Actividad: se transcribirá cuando le toque." });
+        return true;
+      } catch (err) {
+        set({ error: formatTauriError(err) });
+        return false;
+      }
+    },
+
+    retranscribeNow: async (params) => {
       const jobId = newJobId();
       set({ retranscribing: true, retranscribingSessionId: params.sessionId, retranscribingJobId: jobId, error: null });
       try {
@@ -452,6 +483,18 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
     },
 
     transcribeGaps: async (params) => {
+      try {
+        await enqueueGaps({ sessionId: params.sessionId, modelId: params.modelId, language: params.language ?? null });
+        void useActivityStore.getState().refresh();
+        set({ notice: "Tramos pendientes añadidos a Actividad." });
+        return true;
+      } catch (err) {
+        set({ error: formatTauriError(err) });
+        return false;
+      }
+    },
+
+    transcribeGapsNow: async (params) => {
       const jobId = newJobId();
       set({ retranscribing: true, retranscribingSessionId: params.sessionId, retranscribingJobId: jobId, error: null });
       try {

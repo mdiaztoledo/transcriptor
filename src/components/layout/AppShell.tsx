@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Gauge,
+  ListChecks,
   PictureInPicture2,
   Settings,
   Sun,
@@ -18,6 +19,7 @@ import { enterOverlayMode, formatTauriError } from "../../lib/tauri";
 import { formatShortClock } from "../../lib/format";
 import { useNativeEventBridge } from "../../lib/eventBridge";
 import { useAppStore } from "../../stores/useAppStore";
+import { activitySummary, startActivityWatch, useActivityStore } from "../../stores/useActivityStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
 import { usePerformanceStore } from "../../stores/usePerformanceStore";
 import type { AppSection, ThemePreference } from "../../types";
@@ -33,6 +35,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "library", label: "Biblioteca", icon: Library },
   { id: "ai", label: "Asistente IA", icon: Bot },
   { id: "models", label: "Modelos", icon: Boxes },
+  { id: "activity", label: "Actividad", icon: ListChecks },
 ];
 
 const THEME_CYCLE: Record<ThemePreference, { next: ThemePreference; label: string; icon: typeof Sun }> = {
@@ -70,6 +73,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     setTheme,
   } = useAppStore();
   const liveStatus = useLiveTranscriptStore((s) => s.status);
+  const activity = useActivityStore((s) => s);
+  const activitySum = activitySummary(activity);
+  useEffect(() => startActivityWatch(), []);
   const performanceMode = usePerformanceStore((s) => s.performanceMode);
   const setPerformanceMode = usePerformanceStore((s) => s.setPerformanceMode);
   const refreshLiveStatus = useLiveTranscriptStore((s) => s.refreshStatus);
@@ -126,6 +132,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
         <Icon className="h-4 w-4 shrink-0" />
         {!navCollapsed && <span className="truncate">{item.label}</span>}
+        {item.id === "activity" && activitySum.count > 0 && (
+          <span className={`${navCollapsed ? "absolute top-1 right-1" : "ml-auto"} flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent-600 px-1 text-[10px] font-semibold text-white`}>
+            {activitySum.count}
+          </span>
+        )}
         {item.id === "recorder" && liveStatus.active && (
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -185,6 +196,33 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <>
                   <span>{liveStatus.paused ? "En pausa" : "Transcribiendo"}</span>
                   <span className="timestamp ml-auto">{formatShortClock(elapsed)}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {activitySum.count > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveSection("activity")}
+              title="Ver las transcripciones en curso y en cola"
+              className={`mb-1 flex flex-col gap-1 rounded-md border border-zinc-200 px-2 py-1.5 text-left text-[11px] text-zinc-600 hover:bg-zinc-200/50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/60 ${navCollapsed ? "items-center" : ""}`}
+            >
+              {navCollapsed ? (
+                <span className="font-semibold">{activitySum.count}</span>
+              ) : (
+                <>
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {activity.paused ? "Cola en pausa" : activitySum.running ? "Transcribiendo" : "En cola"}
+                    </span>
+                    <span className="font-semibold tabular-nums">{activitySum.count}</span>
+                  </span>
+                  {activitySum.running && !activity.paused && (
+                    <span className="block h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                      <span className="block h-full w-1/3 animate-pulse rounded-full bg-accent-500" />
+                    </span>
+                  )}
                 </>
               )}
             </button>

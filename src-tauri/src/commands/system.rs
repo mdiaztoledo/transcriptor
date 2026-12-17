@@ -24,6 +24,12 @@ pub struct AppState {
     pub ai_streams: Arc<AiStreamRegistry>,
     /// Imports and retranscriptions in progress (progress, cancel).
     pub jobs: Arc<crate::jobs::JobRegistry>,
+    /// The transcription model kept in memory between tasks (the recording reuses it).
+    pub engine_cache: Arc<crate::stt::engine_cache::EngineCache>,
+    /// The activity queue: pause, recording in progress, running task.
+    pub queue: Arc<crate::activity::QueueControl>,
+    /// Set when the app is closing: the queue worker leaves.
+    pub activity_stop: Arc<std::sync::atomic::AtomicBool>,
     pub local_llm: Arc<crate::ai::local_llm::LocalLlmServer>,
     /// `%LOCALAPPDATA%\\com.transcriptor.app`: runtime files and the bootstrap
     /// `locations.json` that points to the (movable) data and models folders.

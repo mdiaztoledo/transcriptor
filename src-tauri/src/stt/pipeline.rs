@@ -277,7 +277,7 @@ struct ActiveLivePipeline {
     audio: Option<Arc<AudioManager>>,
     pcm_tx: Option<Sender<ResampledAudioChunk>>,
     vad_handle: Option<JoinHandle<()>>,
-    stt_handle: Option<JoinHandle<()>>,
+    stt_handle: Option<JoinHandle<Option<Box<dyn SttEngine>>>>,
     audio_writer_handle: Option<JoinHandle<()>>,
     stt_control: Sender<SttReconfigure>,
 }
@@ -289,6 +289,9 @@ pub struct LivePipelineManager {
     /// Session whose recording stopped but whose transcription queue is still being
     /// written. It must stay protected (no delete, convert, retranscribe) until done.
     draining: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Where a stopped recording leaves its model: the activity queue's cache, and the key
+    /// of the engine (only a model that matches is kept).
+    reuse: Mutex<Option<(Arc<crate::stt::engine_cache::EngineCache>, crate::stt::engine_cache::EngineKey)>>,
     /// Background threads emptying the transcription queue of sessions already stopped.
     drain_handles: Mutex<Vec<JoinHandle<()>>>,
     /// Serialises start() calls: two at once would open the capture twice and drop a
@@ -306,12 +309,27 @@ impl Default for LivePipelineManager {
 }
 
 impl LivePipelineManager {
+    /// Tells the next stopped recording where to leave its model.
+    pub fn set_reuse(&self, cache: Arc<crate::stt::engine_cache::EngineCache>, key: crate::stt::engine_cache::EngineKey) {
+        if let Ok(mut g) = self.reuse.lock() {
+            *g = Some((cache, key));
+        }
+    }
+
+    /// Forgets where a recording leaves its model (a record-only one has no model).
+    pub fn clear_reuse(&self) {
+        if let Ok(mut g) = self.reuse.lock() {
+            *g = None;
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             active: Mutex::new(None),
             last_segments: Mutex::new(Vec::new()),
             draining: Arc::new(Mutex::new(std::collections::HashSet::new())),
             drain_handles: Mutex::new(Vec::new()),
+            reuse: Mutex::new(None),
             start_lock: Mutex::new(()),
             stop_lock: Mutex::new(()),
         }
@@ -365,6 +383,7 @@ impl LivePipelineManager {
         session_id: Option<String>,
         db: Option<Arc<Mutex<Database>>>,
         audio_output_path: Option<AudioOutput>,
+        preloaded: Option<Box<dyn SttEngine>>,
     ) -> Result<LiveSessionStatus, AppError> {
         let _start_guard = self
             .start_lock
@@ -400,6 +419,7 @@ impl LivePipelineManager {
             session_id,
             db,
             audio_output_path,
+            preloaded,
         )?;
 
         let status = pipeline_to_status(&pipeline);
@@ -685,6 +705,7 @@ impl LivePipelineManager {
             *last = segments_now.clone();
         }
         if let Some(handle) = pipeline.stt_handle.take() {
+            // Its engine comes back at the join; `stop` keeps it for the activity queue.
             let sid = pipeline.session_id.clone();
             if let Some(id) = sid.as_ref() {
                 if let Ok(mut d) = self.draining.lock() {
@@ -692,8 +713,13 @@ impl LivePipelineManager {
                 }
             }
             let draining = Arc::clone(&self.draining);
+            let reuse = self.reuse.lock().ok().and_then(|g| g.clone());
             let spawned = std::thread::Builder::new().name("stt-drain".to_string()).spawn(move || {
-                let _ = handle.join();
+                let engine = handle.join().ok().flatten();
+                // The model goes back for the activity queue (same model) when there is a cache.
+                if let (Some((cache, key)), Some(engine)) = (reuse, engine) {
+                    cache.put(key, engine);
+                }
                 if let (Some(id), Ok(mut d)) = (sid, draining.lock()) {
                     d.remove(&id);
                 }
@@ -793,13 +819,17 @@ fn spawn_pipeline_threads(
     session_id: Option<String>,
     db: Option<Arc<Mutex<Database>>>,
     audio_output_path: Option<AudioOutput>,
+    preloaded: Option<Box<dyn SttEngine>>,
 ) -> Result<ActiveLivePipeline, AppError> {
     let mic_vad = SileroVad::load(&vad_path)?;
     let loopback_vad = SileroVad::load(&vad_path)?;
 
     // "Record only" skips loading the STT model entirely (saves RAM/VRAM and CPU).
+    // A model already in memory (the activity queue paused to make room) is reused.
     let engine: Box<dyn SttEngine> = if config.record_only {
         Box::new(NullEngine)
+    } else if let Some(e) = preloaded {
+        e
     } else {
         create_engine_for_model(model_engine, &model_path, use_gpu)?
     };
@@ -941,8 +971,8 @@ fn spawn_pipeline_threads(
     let loaded = (model_engine, model_path.clone(), use_gpu);
     let stt_handle = match std::thread::Builder::new()
         .name("stt-inference".to_string())
-        .spawn(move || {
-            run_stt_inference_thread(
+        .spawn(move || -> Option<Box<dyn SttEngine>> {
+            Some(run_stt_inference_thread(
                 job_rx,
                 control_rx,
                 loaded,
@@ -961,7 +991,7 @@ fn spawn_pipeline_threads(
                 stt_session_id,
                 stt_db,
                 labels,
-            );
+            ))
         }) {
         Ok(handle) => handle,
         Err(err) => {
@@ -1598,7 +1628,7 @@ fn run_stt_inference_thread(
     session_id: Option<String>,
     db: Option<Arc<Mutex<Database>>>,
     labels: SpeakerLabels,
-) {
+) -> Box<dyn SttEngine> {
     let mut seq = 0_u64;
     let mut queue: VecDeque<SttJob> = VecDeque::new();
 
@@ -1781,8 +1811,8 @@ fn run_stt_inference_thread(
         latency_count.fetch_add(1, Ordering::AcqRel);
     }
 
-    // Explicitly unload model to release RAM/VRAM when the live session stops.
-    engine.unload_model();
+    // The engine is handed back, not unloaded: the activity queue can reuse it.
+    engine
 }
 
 #[cfg(test)]
@@ -1945,7 +1975,7 @@ mod tests {
             None,
             Some(session.id.clone()),
             Some(Arc::clone(&db)),
-            Some(output),
+            Some(output), None,
         )
         .expect("pipeline");
         let manager = LivePipelineManager::new();
@@ -2011,7 +2041,7 @@ mod tests {
             let (tx, rx) = crossbeam_channel::bounded::<ResampledAudioChunk>(PCM_CHANNEL_CAPACITY);
             let pipeline = spawn_pipeline_threads(
                 None, Some(tx.clone()), rx, config, ModelEngine::WhisperCpp, PathBuf::new(), vad, None, false,
-                Arc::new(|_| {}), None, Some(session.id.clone()), Some(Arc::clone(&db)), Some(output),
+                Arc::new(|_| {}), None, Some(session.id.clone()), Some(Arc::clone(&db)), Some(output), None,
             ).expect("pipeline");
             // 25 s of audio: past the 10 s checkpoints, so a crash leaves a flushed file.
             let tone: Vec<f32> = (0..16_000 * 25).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
@@ -2278,7 +2308,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            None, None,
         )
         .expect("spawn live pipeline");
 

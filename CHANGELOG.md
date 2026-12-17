@@ -1,5 +1,30 @@
 # Cambios
 
+## 0.10.0
+
+Actividad: una cola para todas las transcripciones, siempre visible y bajo tu control.
+
+- **Pantalla Actividad** (en el menú de la izquierda): todo lo que se está transcribiendo, lo que espera su
+  turno y el historial de lo terminado, con su resultado. Desde ahí puedes **pausar y reanudar la cola**,
+  **reordenar** las tareas (subir, bajar o pasar una la primera), **cancelar** cualquiera y **limpiar** el
+  historial. El menú muestra cuántas tareas hay en total y una barra con la que está en marcha.
+- **Una cola, de una en una**: importar, volver a transcribir y completar tramos pendientes ya no compiten
+  entre sí. Se ponen en cola y se hacen por orden, así el modelo no se carga dos veces. El progreso ya no se
+  pierde al cambiar de pantalla: la sesión avisa de que está en cola o transcribiéndose y lleva a Actividad.
+- **Pausar libera el equipo**: al pausar, la tarea se detiene entre fragmentos de voz y el modelo sale de la
+  memoria. Al reanudar se vuelve a cargar y sigue donde estaba.
+- **Grabar con tareas en curso**: la aplicación pregunta antes. Puedes **pausar la cola, grabar y reanudarla
+  al terminar** (recomendado), **grabar solo el audio** y que su transcripción entre en la cola al acabar,
+  **grabar solo el audio** sin transcribirlo, o **iniciar de todos modos**. Si la grabación usa el mismo
+  modelo que la cola, lo reutiliza en lugar de cargarlo otra vez.
+- **Modelos en memoria** (en Actividad): los modelos de transcripción y de IA local cargados, con la RAM y la
+  memoria de la gráfica que usa cada uno, y un botón para **descargarlos de memoria**. Si un modelo está en uso
+  por una tarea, pregunta si pausar la tarea, cancelarla o no hacer nada. Un modelo de transcripción sin usar
+  se libera solo a los 5 minutos.
+- **La cola se guarda**: si cierras la aplicación con tareas pendientes, al volver a abrirla te pregunta si
+  quieres continuar, dejarla en pausa o cancelar los trabajos. Al salir, la tarea en marcha se detiene limpiamente
+  y se retoma desde el principio la próxima vez.
+
 ## 0.9.4
 
 - **Corregido: los borradores en directo a veces repetían una palabra o frase corta decenas de veces** durante un

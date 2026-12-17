@@ -5,6 +5,8 @@ import { forecastImports, getAppSettings, type ImportForecast } from "../../lib/
 import { formatBytes, formatDuration } from "../../lib/format";
 import { useJobsStore } from "../../stores/useJobsStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
+import { useActivityStore } from "../../stores/useActivityStore";
+import { enqueueImport, formatTauriError } from "../../lib/tauri";
 import { useModelsStore } from "../../stores/useModelsStore";
 import { LANGUAGE_OPTIONS } from "../../lib/format";
 import { Banner, Field, Modal, Spinner } from "../ui/primitives";
@@ -54,6 +56,7 @@ export function ImportDialog({
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [keep, setKeep] = useState<Keep>("optimised");
   const [forecast, setForecast] = useState<ImportForecast[] | null>(null);
+  const [enqueueError, setEnqueueError] = useState<string | null>(null);
   const [forecastFailed, setForecastFailed] = useState(false);
   const [formatLabel, setFormatLabel] = useState("");
   const running = live.importingMedia;
@@ -120,6 +123,33 @@ export function ImportDialog({
   };
 
   const start = async () => {
+    // Transcriptions go to the activity queue: they run one by one, can be paused and
+    // reordered, and the dialog does not have to stay open. Audio-only imports are just
+    // a copy, so they stay as they are.
+    if (transcribe) {
+      try {
+        for (const [i, filePath] of files.entries()) {
+          await enqueueImport({
+            filePath,
+            title: (titles[i] ?? "").trim() || null,
+            folderId,
+            tagIds,
+            keepAudio: keep,
+            modelId: live.selectedModelId,
+            language: live.language,
+            initialPrompt: live.initialPrompt.trim() || null,
+            useVad: vadInstalled,
+            enableDiarization: live.enableDiarization && diarizationReady,
+            targetSessionId: targetSession?.id ?? null,
+          });
+        }
+        void useActivityStore.getState().refresh();
+        onClose([]);
+      } catch (err) {
+        setEnqueueError(formatTauriError(err));
+      }
+      return;
+    }
     const created = await live.runBatchImport({
       items: files.map((filePath, i) => ({ filePath, title: titles[i] ?? "" })),
       transcribe,
@@ -351,6 +381,11 @@ export function ImportDialog({
         )}
       </div>
 
+      {enqueueError && (
+        <div className="px-4 pb-2">
+          <Banner tone="error" onClose={() => setEnqueueError(null)}>{enqueueError}</Banner>
+        </div>
+      )}
       <div className="flex items-center justify-end gap-2 border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
         {running ? (
           <button type="button" className="btn" onClick={() => void live.cancelImport()}>

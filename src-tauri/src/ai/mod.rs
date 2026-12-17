@@ -216,6 +216,11 @@ impl Default for AiStreamRegistry {
 }
 
 impl AiStreamRegistry {
+    /// Whether any AI answer is being generated right now.
+    pub fn any_active(&self) -> bool {
+        self.active.lock().map(|g| !g.is_empty()).unwrap_or(false)
+    }
+
     pub fn new() -> Self {
         Self {
             active: Mutex::new(HashMap::new()),
@@ -545,6 +550,17 @@ mod tests {
     use crate::ai::prompts::{builtin_prompt_templates, render_user_prompt};
     use crate::db::sessions::{CreateSessionInput, NewSegmentInput};
     use crate::db::Database;
+
+    /// Every answer kind registers in the same registry, so one check covers them all.
+    #[test]
+    fn an_answer_in_progress_is_seen_until_it_ends() {
+        let reg = AiStreamRegistry::new();
+        assert!(!reg.any_active());
+        let _flag = reg.register("req-1");
+        assert!(reg.any_active(), "a running answer blocks unloading the local model");
+        reg.remove("req-1");
+        assert!(!reg.any_active(), "and it stops blocking once it ends");
+    }
 
     #[test]
     fn sse_in_stream_errors_are_detected() {
