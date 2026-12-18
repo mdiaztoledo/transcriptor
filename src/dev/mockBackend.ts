@@ -24,7 +24,7 @@ const mkSession = (id: string, title: string, minAgo: number, dur: number, mode:
   editedAt: null as string | null, removedLines: 0,
 });
 const sessions = [
-  mkSession("s1", "Comité de producto semanal", 45, 2_730_000, "dual", "f1", true, [tags[0]]),
+  { ...mkSession("s1", "Comité de producto semanal", 45, 2_730_000, "dual", "f1", true, [tags[0]]), editedAt: "2026-12-18T09:00:00Z", removedLines: 3 },
   mkSession("s2", "Llamada con Acme — renovación", 300, 1_520_000, "processLoopback", "f2", false, [tags[1]]),
   mkSession("s3", "Dictado: ideas para el Q1", 1600, 240_000, "micOnly", null),
   mkSession("s4", "Entrevista técnica backend", 4500, 3_100_000, "dual", "f1", false, [tags[0]]),
@@ -292,6 +292,11 @@ export function installMockBackend() {
         ];
       case "get_local_llm_status":
         return { running: false, modelId: null, baseUrl: null, runtimeInstalled: true };
+      case "check_for_updates":
+        return { current: "0.10.2", latest: "0.10.3", isNewer: true, notes: "- **Etiqueta «Modificada»** en verde\n- **Buscar actualizaciones** en Ajustes", pageUrl: "https://github.com/mdiaztoledo/transcriptor/releases/tag/v0.10.3", publishedAt: "2026-12-19T10:00:00Z", installer: { name: "Transcriptor_0.10.3_x64-setup.exe", url: "https://github.com/mdiaztoledo/transcriptor/releases/download/v0.10.3/x.exe", sizeBytes: 23252062, sha256: "00" } };
+      case "download_update":
+      case "install_update":
+        return null;
       case "delete_segments": {
         const ids = a.segmentIds as number[];
         let n = 0;

@@ -1254,3 +1254,28 @@ export function onAppShortcut(
     callback(ev.payload)
   );
 }
+
+// --- Updates ---
+
+export interface UpdateInstaller {
+  name: string;
+  url: string;
+  sizeBytes: number;
+  sha256: string | null;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  isNewer: boolean;
+  notes: string;
+  pageUrl: string;
+  publishedAt: string | null;
+  installer: UpdateInstaller | null;
+}
+
+export const checkForUpdates = () => invoke<UpdateInfo>("check_for_updates");
+export const downloadUpdate = () => invoke<void>("download_update");
+export const installUpdate = () => invoke<void>("install_update");
+export const onUpdateProgress = (callback: (p: { downloadedBytes: number; totalBytes: number }) => void) =>
+  listen<{ downloadedBytes: number; totalBytes: number }>("update:progress", (ev) => callback(ev.payload));

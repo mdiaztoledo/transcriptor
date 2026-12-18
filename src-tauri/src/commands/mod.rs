@@ -12,3 +12,4 @@ pub mod setup;
 pub mod stt;
 pub mod system;
 pub mod transcripts;
+pub mod updates;

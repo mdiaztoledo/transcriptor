@@ -477,27 +477,25 @@ export function SessionList() {
                           </span>
                           {s.isFavorite && <Star className="mt-0.5 h-3 w-3 shrink-0 fill-amber-400 text-amber-500" />}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
                           <span>{formatTime(s.startedAt)}</span>
                           <span className="text-zinc-300 dark:text-zinc-600">|</span>
                           <span className="shrink-0">{formatDuration(s.durationMs)}</span>
                           <span className="text-zinc-300 dark:text-zinc-600">|</span>
-                          <span className="min-w-0 truncate">{CAPTURE_MODE_LABEL[s.captureMode] ?? s.captureMode}</span>
+                          <span className="shrink-0">{CAPTURE_MODE_LABEL[s.captureMode] ?? s.captureMode}</span>
                           {!s.endedAt && <span className="chip ml-auto shrink-0 bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">En curso</span>}
-                          {s.endedAt && ((s.gapCount ?? 0) > 0 || (s.removedLines ?? 0) > 0) && (
-                            <span
-                              className="chip ml-auto shrink-0 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                              title={(s.gapCount ?? 0) > 0 ? "Hay tramos sin transcribir" : "Se han eliminado líneas a mano"}
-                            >
+                          {s.endedAt && (s.gapCount ?? 0) > 0 && (
+                            <span className="chip ml-auto shrink-0 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Hay tramos sin transcribir">
                               Incompleta
                             </span>
                           )}
+                          {/* Edited by hand (also when lines were removed): a good sign, not a problem. */}
                           {s.editedAt && (
                             <span
-                              className={`chip shrink-0 bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 ${
-                                (s.gapCount ?? 0) > 0 || (s.removedLines ?? 0) > 0 ? "" : "ml-auto"
+                              className={`chip shrink-0 bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 ${
+                                s.endedAt && (s.gapCount ?? 0) > 0 ? "" : "ml-auto"
                               }`}
-                              title="La transcripción se ha modificado a mano"
+                              title={(s.removedLines ?? 0) > 0 ? "Revisada a mano: se han corregido o eliminado partes" : "Revisada a mano: se han corregido líneas"}
                             >
                               Modificada
                             </span>

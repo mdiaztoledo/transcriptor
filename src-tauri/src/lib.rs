@@ -16,6 +16,7 @@ pub mod paths;
 pub mod security;
 pub mod stt;
 pub mod transcripts;
+pub mod updates;
 
 use std::sync::{Arc, Mutex};
 
@@ -55,6 +56,7 @@ use crate::commands::rag::{
     list_global_rag_messages, reindex_all_sessions, save_embedding_settings, search_hybrid_rag,
     stream_global_rag_chat,
 };
+use crate::commands::updates::{check_for_updates, download_update, install_update};
 use crate::commands::settings::{
     change_storage_location, get_app_settings, get_audio_storage_stats, get_storage_locations,
     hide_overlay_window, enter_overlay_mode, enter_main_mode, set_overlay_compact, restart_app, run_audio_retention_now, save_app_settings,
@@ -453,6 +455,9 @@ pub fn run() {
             toggle_overlay_window,
             hide_overlay_window,
             enter_overlay_mode,
+            check_for_updates,
+            download_update,
+            install_update,
             enter_main_mode,
             set_overlay_compact,
             show_main_window,

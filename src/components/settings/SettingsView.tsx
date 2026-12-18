@@ -40,6 +40,7 @@ import type {
   StorageLocations,
 } from "../../types";
 import { HardwareDiagnosticsView } from "../models/HardwareDiagnosticsView";
+import { UpdatePanel } from "./UpdatePanel";
 import { AudioMaintenanceDialog } from "../library/AudioMaintenanceDialog";
 import { Banner, Spinner, StoreMessages, TabBar, ViewHeader } from "../ui/primitives";
 
@@ -729,6 +730,8 @@ export function SettingsView() {
               <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
             </div>
           ) : settingsTab === "general" ? (
+            <>
+            <UpdatePanel />
             <section className="panel">
               <Row
                 title="Asistente de configuración"
@@ -781,6 +784,7 @@ export function SettingsView() {
                 <Toggle label="Aviso de privacidad" checked={form.showGdprNotice} onChange={(v) => setForm({ ...form, showGdprNotice: v })} />
               </Row>
             </section>
+            </>
           ) : settingsTab === "shortcuts" ? (
             <section className="panel">
               <p className="border-b border-zinc-100 px-4 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">

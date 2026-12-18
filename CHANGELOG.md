@@ -1,5 +1,18 @@
 # Cambios
 
+## 0.10.3
+
+- **Buscar actualizaciones** (Ajustes → General). Compara tu versión con la última publicada en GitHub. Si hay una
+  nueva, muestra las novedades y permite descargarla; el instalador se comprueba con su huella SHA-256 antes de
+  usarse. «Instalar y reiniciar» cierra Transcriptor, lo actualiza y lo vuelve a abrir. Tus sesiones, ajustes y
+  modelos no se tocan. No se comprueba nada por tu cuenta: solo cuando pulsas el botón. No se instala mientras
+  grabas o hay una tarea transcribiendo.
+- **Etiquetas de la lista de sesiones.** Una sesión revisada a mano (palabras corregidas o líneas eliminadas) lleva
+  solo la etiqueta «Modificada», en verde: es una buena señal, no un problema. «Incompleta» queda para las sesiones
+  con tramos grabados sin transcribir. El banner dentro de la sesión no cambia.
+- Corregido: el tipo de sesión («Reunión», «Aplicación»…) ya no se corta cuando hay etiquetas; si no caben en una
+  línea, pasan a la siguiente.
+
 ## 0.10.2
 
 - **Quitar partes de una transcripción guardada, de golpe.** En una sesión, «Seleccionar» permite marcar líneas con
