@@ -1,72 +1,16 @@
-import { useEffect, useState } from "react";
 import { Download, ExternalLink, Loader2, RefreshCw, RotateCw } from "lucide-react";
-import {
-  checkForUpdates,
-  downloadUpdate,
-  formatTauriError,
-  installUpdate,
-  onUpdateProgress,
-  type UpdateInfo,
-} from "../../lib/tauri";
 import { formatBytes } from "../../lib/format";
+import { describeCheckTime, useUpdateStore } from "../../stores/useUpdateStore";
 import { Banner } from "../ui/primitives";
 import { MarkdownRenderer } from "../ai/MarkdownRenderer";
-
-type Step = "idle" | "checking" | "downloading" | "ready" | "installing";
 
 /**
  * «Buscar actualizaciones»: compares the running version with the latest release of the
  * project on GitHub and, when there is a newer one, downloads it (checked against its
- * SHA-256) and installs it. The user decides every step; nothing is checked on its own.
+ * SHA-256) and installs it. The app also looks by itself at every start (silently).
  */
 export function UpdatePanel() {
-  const [step, setStep] = useState<Step>("idle");
-  const [info, setInfo] = useState<UpdateInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ downloadedBytes: number; totalBytes: number } | null>(null);
-  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
-
-  useEffect(() => {
-    let off: (() => void) | undefined;
-    void onUpdateProgress(setProgress).then((u) => (off = u));
-    return () => off?.();
-  }, []);
-
-  const check = async () => {
-    setStep("checking");
-    setError(null);
-    try {
-      setInfo(await checkForUpdates());
-      setCheckedAt(new Date());
-    } catch (err) {
-      setError(formatTauriError(err));
-    }
-    setStep("idle");
-  };
-
-  const download = async () => {
-    setStep("downloading");
-    setError(null);
-    setProgress(null);
-    try {
-      await downloadUpdate();
-      setStep("ready");
-    } catch (err) {
-      setError(formatTauriError(err));
-      setStep("idle");
-    }
-  };
-
-  const install = async () => {
-    setStep("installing");
-    setError(null);
-    try {
-      await installUpdate(); // the app closes itself when the installer starts
-    } catch (err) {
-      setError(formatTauriError(err));
-      setStep("ready");
-    }
-  };
+  const { info, step, error, progress, lastCheckedAt, lastCheckAutomatic, check, download, install, clearError } = useUpdateStore();
 
   const pct = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
   const busy = step === "checking" || step === "downloading" || step === "installing";
@@ -78,7 +22,12 @@ export function UpdatePanel() {
         <div className="min-w-0">
           <p className="text-[13px] font-medium">Actualizaciones</p>
           <p className="mt-0.5 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
-            Tienes la versión {__APP_VERSION__}. Se comprueba solo cuando lo pides, mirando la última versión publicada en GitHub.
+            Tienes la versión {__APP_VERSION__}. Al abrir Transcriptor se busca solo, sin avisar si no hay nada nuevo.{" "}
+            <span data-testid="last-update-check">
+              {lastCheckedAt
+                ? `Última búsqueda: ${describeCheckTime(lastCheckedAt)}${lastCheckAutomatic ? " (automática)" : ""}.`
+                : "Todavía no se ha buscado en esta instalación."}
+            </span>
           </p>
         </div>
         <button type="button" className="btn" disabled={busy} onClick={() => void check()}>
@@ -88,14 +37,9 @@ export function UpdatePanel() {
       </div>
 
       <div className="space-y-3 px-4 py-3">
-        {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
+        {error && <Banner tone="error" onClose={clearError}>{error}</Banner>}
 
-        {upToDate && !error && (
-          <Banner tone="success">
-            Tienes la última versión ({info.current}).
-            {checkedAt && <span className="opacity-70"> Comprobado a las {checkedAt.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}.</span>}
-          </Banner>
-        )}
+        {upToDate && !error && <Banner tone="success">Tienes la última versión ({info.current}).</Banner>}
 
         {info?.isNewer && (
           <>

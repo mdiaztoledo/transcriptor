@@ -22,6 +22,7 @@ import { useNativeEventBridge } from "../../lib/eventBridge";
 import { useAppStore } from "../../stores/useAppStore";
 import { activitySummary, startActivityWatch, useActivityStore } from "../../stores/useActivityStore";
 import { useJobsStore } from "../../stores/useJobsStore";
+import { useUpdateStore } from "../../stores/useUpdateStore";
 import { useLiveTranscriptStore } from "../../stores/useLiveTranscriptStore";
 import { applyPerformanceSettings, enterCompactMode } from "../../lib/viewModes";
 import type { AppSection, ThemePreference } from "../../types";
@@ -63,6 +64,40 @@ function useElapsedMs(active: boolean, baseMs: number, paused: boolean) {
 
   if (!active) return 0;
   return paused ? anchor.base : anchor.base + Math.max(0, now - anchor.at);
+}
+
+/** Slim notice shown only when the automatic search found a newer version. */
+function UpdateNotice() {
+  const info = useUpdateStore((s) => s.info);
+  const dismissed = useUpdateStore((s) => s.dismissedVersion);
+  const dismiss = useUpdateStore((s) => s.dismiss);
+  const section = useAppStore((s) => s.activeSection);
+  const tab = useAppStore((s) => s.settingsTab);
+  const open = useAppStore((s) => s.setActiveSection);
+  const setTab = useAppStore((s) => s.setSettingsTab);
+  if (!info?.isNewer || dismissed === info.latest) return null;
+  // Already looking at the update panel: the notice would be redundant.
+  if (section === "settings" && tab === "general") return null;
+  return (
+    <div role="status" className="flex shrink-0 items-center gap-2 border-b border-accent-200 bg-accent-50 px-4 py-1.5 text-xs text-accent-900 dark:border-accent-900 dark:bg-accent-950/50 dark:text-accent-100">
+      <span className="min-w-0 flex-1 truncate">
+        Hay una versión nueva de Transcriptor: <strong>{info.latest}</strong> (tienes la {info.current}).
+      </span>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        onClick={() => {
+          setTab("general");
+          open("settings");
+        }}
+      >
+        Ver actualización
+      </button>
+      <button type="button" className="btn btn-ghost btn-sm" onClick={dismiss}>
+        Más tarde
+      </button>
+    </div>
+  );
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -299,7 +334,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <UpdateNotice />
+        {children}
+      </main>
     </div>
   );
 }

@@ -1149,7 +1149,7 @@ export function SessionDetailPane() {
           />
           {tab === "transcript" && segments.length > 0 && (
             <div className="flex items-center gap-1 pb-1">
-              <FindInPane targetRef={scrollRef} contentKey={`${session.id}:${segments.length}:${session.updatedAt}`} placeholder="Buscar en la transcripción" />
+              <FindInPane className="w-44" targetRef={scrollRef} contentKey={`${session.id}:${segments.length}:${session.updatedAt}`} placeholder="Buscar en la transcripción" />
               <button
                 type="button"
                 className={`btn btn-ghost btn-sm ${renameOpen ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}

@@ -7,6 +7,7 @@ import { ActivityView } from "./components/activity/ActivityView";
 import { LeftoverQueueDialog } from "./components/activity/LeftoverQueueDialog";
 import { RecordingConflictHost } from "./components/activity/RecordingConflictHost";
 import { useActivityStore } from "./stores/useActivityStore";
+import { startAutomaticUpdateCheck } from "./stores/useUpdateStore";
 
 import { RecorderView } from "./components/recorder/RecorderView";
 import { OverlaySubtitlesView } from "./components/recorder/OverlaySubtitlesView";
@@ -25,6 +26,10 @@ export function App() {
     void useActivityStore.getState().refresh().then(() => {
       if (useActivityStore.getState().open.length > 0) setLeftover(true);
     });
+  }, []);
+  // Looks for a newer version once per start, silently (not from the floating window).
+  useEffect(() => {
+    if (!isOverlayMode) startAutomaticUpdateCheck();
   }, []);
   const activeSection = useAppStore((s) => s.activeSection);
   const loadSystemStatus = useAppStore((s) => s.loadSystemStatus);

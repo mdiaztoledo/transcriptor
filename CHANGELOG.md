@@ -1,5 +1,18 @@
 # Cambios
 
+## 0.10.4
+
+- **Búsqueda automática de actualizaciones** al abrir Transcriptor. Es silenciosa: si no hay nada nuevo (o no hay
+  conexión) no se muestra nada. Solo si hay una versión más reciente aparece una franja arriba con «Ver
+  actualización» y «Más tarde». En Ajustes → General la nota «Última búsqueda» se actualiza en cada búsqueda e indica
+  si fue automática.
+- **Búsqueda de texto del Asistente de IA más cómoda.** El cuadro de búsqueda del documento ya no se desplaza con el
+  texto: queda fijo en una barra encima, así que puedes hacer otra búsqueda sin volver al principio.
+- **Búsqueda en «Preguntar sobre esta sesión».** Nuevo cuadro «Buscar en el chat» en la cabecera, también fijo:
+  resalta las coincidencias en preguntas y respuestas y salta entre ellas con Intro (Mayús + Intro, hacia atrás).
+- Las coincidencias resaltadas ya no se pierden cuando el texto se vuelve a pintar al desplazarte, y mientras el
+  asistente está escribiendo una respuesta no se resalta nada hasta que termina.
+
 ## 0.10.3
 
 - **Buscar actualizaciones** (Ajustes → General). Compara tu versión con la última publicada en GitHub. Si hay una

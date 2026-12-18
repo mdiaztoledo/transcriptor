@@ -475,6 +475,27 @@ function SessionAssistant() {
             </div>
           )}
 
+          {activeOutput && !streamingTemplate && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 px-3 py-1.5 text-[11px] text-zinc-500 dark:border-zinc-800">
+              <span className="min-w-0 truncate">Generado con {activeOutput.modelUsed}</span>
+              <span className="ml-auto" />
+              <FindInPane
+                className="w-52"
+                targetRef={docRef}
+                contentKey={`${activeOutput.id}:${showTimestamps}`}
+                placeholder="Buscar en el documento"
+              />
+              <DocumentExportMenu outputId={activeOutput.id} title={activeOutput.title} />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copy(activeOutput.id, activeOutput.content)}>
+                {copied === activeOutput.id ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                Copiar
+              </button>
+              <button type="button" className="icon-btn hover:text-red-600" title="Eliminar documento" onClick={() => void deleteOutputAction(activeOutput.id)}>
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           <div ref={docRef} className="min-h-0 flex-1 overflow-y-auto p-4">
             {streamingTemplate ? (
               <>
@@ -485,19 +506,6 @@ function SessionAssistant() {
               </>
             ) : activeOutput ? (
               <>
-                <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500" data-find-skip>
-                  <span>Generado con {activeOutput.modelUsed}</span>
-                  <span className="ml-auto" />
-                  <FindInPane targetRef={docRef} contentKey={`${activeOutput.id}:${showTimestamps}`} placeholder="Buscar en el documento" />
-                  <DocumentExportMenu outputId={activeOutput.id} title={activeOutput.title} />
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copy(activeOutput.id, activeOutput.content)}>
-                    {copied === activeOutput.id ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copiar
-                  </button>
-                  <button type="button" className="icon-btn hover:text-red-600" title="Eliminar documento" onClick={() => void deleteOutputAction(activeOutput.id)}>
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
                 <MarkdownRenderer content={activeOutput.content} onSeekTimestampMs={jump} hideTimestamps={!showTimestamps} />
               </>
             ) : (
@@ -516,6 +524,15 @@ function SessionAssistant() {
               Preguntar sobre esta sesión
             </span>
             <div className="flex items-center gap-1">
+              {chat.length > 0 && (
+                <FindInPane
+                  className="w-44"
+                  targetRef={chatRef}
+                  contentKey={`${chat.length}:${chat[chat.length - 1]?.id ?? ""}`}
+                  paused={streamingChat}
+                  placeholder="Buscar en el chat"
+                />
+              )}
               <ChatExportMenu
                 title={`Preguntas sobre «${sessionAiState?.sessionTitle ?? "la sesión"}»`}
                 disabled={chat.length === 0}
