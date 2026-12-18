@@ -62,6 +62,10 @@ export interface SessionSummaryRecord {
   deletedAt: string | null;
   /** Stretches of the recording that have audio but no transcription yet. */
   gapCount?: number;
+  /** When the main transcript was first changed by hand (null = untouched). */
+  editedAt?: string | null;
+  /** Lines of the main transcript deleted by hand. */
+  removedLines?: number;
 }
 
 /** A stretch of the audio that was recorded but not transcribed. */

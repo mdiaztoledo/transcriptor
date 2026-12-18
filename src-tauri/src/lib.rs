@@ -37,7 +37,7 @@ use crate::commands::audio::{
 };
 use crate::commands::library::{
     create_folder, create_note, create_session, create_tag, delete_folder, delete_note,
-    delete_segment, delete_session, delete_tag, export_session_content, export_session_to_file,
+    delete_segment, delete_segments, delete_session, delete_tag, export_session_content, export_session_to_file,
     get_session_detail, list_folders, list_sessions, list_tags, merge_segments, rename_speaker,
     search_transcripts, set_session_tags, split_segment, update_folder, update_note,
     update_segment, update_session, archive_sessions, delete_sessions_audio,
@@ -402,6 +402,7 @@ pub fn run() {
             delete_session,
             update_segment,
             delete_segment,
+            delete_segments,
             rename_speaker,
             merge_segments,
             split_segment,

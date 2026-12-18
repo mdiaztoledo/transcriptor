@@ -87,6 +87,12 @@ pub struct SessionSummaryRecord {
     /// Number of audio ranges without transcript (transcription was stopped meanwhile).
     #[serde(default)]
     pub gap_count: usize,
+    /// When the main transcript was first changed by hand (None = untouched).
+    #[serde(default)]
+    pub edited_at: Option<String>,
+    /// Lines of the main transcript the user deleted by hand.
+    #[serde(default)]
+    pub removed_lines: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -651,7 +657,8 @@ impl Database {
                    (SELECT COUNT(*) FROM segments seg WHERE seg.session_id = s.id) AS segment_count,
                    (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id) AS note_count,
                    s.archived_at, s.deleted_at,
-                   (SELECT COUNT(*) FROM transcription_gaps gp WHERE gp.session_id = s.id) AS gap_count
+                   (SELECT COUNT(*) FROM transcription_gaps gp WHERE gp.session_id = s.id) AS gap_count,
+                   s.edited_at, s.removed_lines
             FROM sessions s
             {where_sql}
             ORDER BY s.started_at DESC
@@ -688,7 +695,8 @@ impl Database {
                        (SELECT COUNT(*) FROM segments seg WHERE seg.session_id = s.id) AS segment_count,
                        (SELECT COUNT(*) FROM notes n WHERE n.session_id = s.id) AS note_count,
                        s.archived_at, s.deleted_at,
-                       (SELECT COUNT(*) FROM transcription_gaps gp WHERE gp.session_id = s.id) AS gap_count
+                       (SELECT COUNT(*) FROM transcription_gaps gp WHERE gp.session_id = s.id) AS gap_count,
+                   s.edited_at, s.removed_lines
                 FROM sessions s
                 WHERE s.id = ?1
                 ",
@@ -818,7 +826,11 @@ impl Database {
         // `None` keeps the current speaker; `Some("")` explicitly removes the label.
         let next_speaker = speaker_label
             .map(|s| s.trim().to_string())
-            .unwrap_or(current.speaker_label);
+            .unwrap_or_else(|| current.speaker_label.clone());
+
+        if clean_text == current.text && next_speaker == current.speaker_label {
+            return Ok(current); // nothing changed: do not mark the transcript as edited
+        }
 
         self.conn().execute(
             "
@@ -828,16 +840,59 @@ impl Database {
             ",
             params![clean_text, next_speaker, segment_id],
         )?;
-        self.touch_session(&current.session_id)?;
+        self.mark_manual_edit(&current.session_id, 0)?;
         self.get_segment(segment_id)
     }
 
-    pub fn delete_segment(&self, segment_id: i64) -> Result<(), AppError> {
+    pub fn delete_segment(&mut self, segment_id: i64) -> Result<(), AppError> {
         let seg = self.get_segment(segment_id)?;
-        self.conn()
-            .execute("DELETE FROM segments WHERE id = ?1", params![segment_id])?;
-        self.touch_session(&seg.session_id)?;
+        self.delete_segments(&seg.session_id, &[segment_id], &[])?;
         Ok(())
+    }
+
+    /// Deletes several lines of the main transcript at once (and, when the user cut a whole
+    /// stretch, the untranscribed gaps inside it). Counts them as removed by hand and drops
+    /// the session's search index so deleted text is no longer found. Returns lines deleted.
+    pub fn delete_segments(
+        &mut self,
+        session_id: &str,
+        segment_ids: &[i64],
+        gap_ids: &[i64],
+    ) -> Result<usize, AppError> {
+        self.ensure_session_exists(session_id)?;
+        if segment_ids.is_empty() && gap_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn_mut().transaction()?;
+        let mut removed = 0usize;
+        for id in segment_ids {
+            removed += tx.execute(
+                "DELETE FROM segments WHERE id = ?1 AND session_id = ?2",
+                params![id, session_id],
+            )?;
+        }
+        for id in gap_ids {
+            tx.execute(
+                "DELETE FROM transcription_gaps WHERE id = ?1 AND session_id = ?2",
+                params![id, session_id],
+            )?;
+        }
+        if removed > 0 {
+            tx.execute(
+                "DELETE FROM chunk_embeddings WHERE chunk_id IN (SELECT id FROM chunks WHERE session_id = ?1)",
+                params![session_id],
+            )?;
+            tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id])?;
+        }
+        tx.execute(
+            "UPDATE sessions
+                SET edited_at = COALESCE(edited_at, ?1), removed_lines = removed_lines + ?2, updated_at = ?1
+              WHERE id = ?3",
+            params![now, i64::try_from(removed).unwrap_or(0), session_id],
+        )?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn rename_speaker_in_session(
@@ -862,7 +917,7 @@ impl Database {
             params![clean_new, session_id, old_speaker],
         )?;
         if changed > 0 {
-            self.touch_session(session_id)?;
+            self.mark_manual_edit(session_id, 0)?;
         }
         Ok(changed)
     }
@@ -934,7 +989,7 @@ impl Database {
         }
         tx.commit()?;
 
-        self.touch_session(session_id)?;
+        self.mark_manual_edit(session_id, 0)?;
         self.get_segment(keep_id)
     }
 
@@ -1006,7 +1061,7 @@ impl Database {
         let new_id = tx.last_insert_rowid();
         tx.commit()?;
 
-        self.touch_session(&seg.session_id)?;
+        self.mark_manual_edit(&seg.session_id, 0)?;
         Ok(vec![self.get_segment(seg.id)?, self.get_segment(new_id)?])
     }
 
@@ -1139,6 +1194,18 @@ impl Database {
         Ok(())
     }
 
+    /// Notes that the main transcript was changed by hand (first time sets `edited_at`).
+    pub(crate) fn mark_manual_edit(&self, session_id: &str, removed_lines: usize) -> Result<(), AppError> {
+        let now = Utc::now().to_rfc3339();
+        self.conn().execute(
+            "UPDATE sessions
+                SET edited_at = COALESCE(edited_at, ?1), removed_lines = removed_lines + ?2, updated_at = ?1
+              WHERE id = ?3",
+            params![now, i64::try_from(removed_lines).unwrap_or(0), session_id],
+        )?;
+        Ok(())
+    }
+
     fn touch_session(&self, session_id: &str) -> Result<(), AppError> {
         let now = Utc::now().to_rfc3339();
         self.conn().execute(
@@ -1255,6 +1322,8 @@ fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionS
         archived_at: row.get(18)?,
         deleted_at: row.get(19)?,
         gap_count: usize::try_from(row.get::<_, i64>(20)?.max(0)).unwrap_or(0),
+        edited_at: row.get(21)?,
+        removed_lines: usize::try_from(row.get::<_, i64>(22)?.max(0)).unwrap_or(0),
     })
 }
 
@@ -1317,6 +1386,67 @@ mod tests {
         let t = std::time::Instant::now();
         let _ = page(1_500);
         assert!(t.elapsed().as_millis() < 2_000, "listing 1500 sessions took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn hand_edits_mark_the_session_and_deleting_lines_counts_them() {
+        let mut db = Database::open_in_memory().expect("db");
+        let s = db
+            .create_session(&CreateSessionInput {
+                title: "Reunión".to_string(),
+                capture_mode: "dual".to_string(),
+                source_app: None,
+                stt_model: "m".to_string(),
+                stt_engine: "e".to_string(),
+                language: "es".to_string(),
+                audio_path: None,
+                folder_id: None,
+            })
+            .expect("session");
+        let mut ids = Vec::new();
+        for i in 0..6u64 {
+            let seg = db
+                .insert_segment(
+                    &s.id,
+                    &NewSegmentInput {
+                        speaker_label: String::new(),
+                        channel: "mic".to_string(),
+                        start_ms: i * 1000,
+                        end_ms: i * 1000 + 900,
+                        text: format!("línea {i}"),
+                        confidence: None,
+                    },
+                )
+                .expect("segment");
+            ids.push(seg.id);
+        }
+        let fresh = db.get_session_summary(&s.id).expect("summary");
+        assert!(fresh.edited_at.is_none() && fresh.removed_lines == 0);
+
+        // Saving a line without changing it is not an edit.
+        db.update_segment(ids[0], "línea 0", None).expect("same text");
+        assert!(db.get_session_summary(&s.id).expect("summary").edited_at.is_none());
+
+        db.update_segment(ids[0], "Línea cero", None).expect("edit");
+        let edited = db.get_session_summary(&s.id).expect("summary");
+        assert!(edited.edited_at.is_some());
+        assert_eq!(edited.removed_lines, 0, "editing words is not removing lines");
+
+        let n = db.delete_segments(&s.id, &[ids[1], ids[2], ids[3]], &[]).expect("delete");
+        assert_eq!(n, 3);
+        db.delete_segment(ids[4]).expect("delete one");
+        let cut = db.get_session_summary(&s.id).expect("summary");
+        assert_eq!(cut.removed_lines, 4);
+        assert_eq!(cut.segment_count, 2);
+
+        // Lines of another session are never touched.
+        assert_eq!(db.delete_segments("otra", &[ids[5]], &[]).unwrap_or(0), 0);
+        assert_eq!(db.get_session_summary(&s.id).expect("summary").segment_count, 2);
+
+        // A new transcription starts clean.
+        db.replace_session_segments(&s.id, &[], "m", "e", "es").expect("replace");
+        let again = db.get_session_summary(&s.id).expect("summary");
+        assert!(again.edited_at.is_none() && again.removed_lines == 0);
     }
 
     #[test]

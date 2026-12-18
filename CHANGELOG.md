@@ -1,5 +1,21 @@
 # Cambios
 
+## 0.10.2
+
+- **Quitar partes de una transcripción guardada, de golpe.** En una sesión, «Seleccionar» permite marcar líneas con
+  un clic; con Mayús + clic se marcan todas las de en medio (de una línea a otra). También hay «Marcar todas» y
+  «Quitar marcas». «Eliminar» borra todas las marcadas con una sola confirmación, y «Unir» las junta en una.
+- **Eliminar desde aquí hasta el inicio / hasta el final.** Dos botones nuevos al pasar el ratón sobre cada línea
+  (flechas arriba y abajo), y un botón para empezar a marcar desde esa línea. Los tramos «sin transcribir» que
+  queden dentro del corte se quitan con él. El audio y las notas no se tocan.
+- **Aviso de transcripción modificada.** Al abrir una sesión cuyo texto se ha cambiado a mano aparece un aviso
+  (en el mismo banner que «Transcripción incompleta»): «modificada a mano» si solo se han corregido palabras, y
+  «modificada e incompleta» si además se han eliminado líneas. En la lista de sesiones aparece la etiqueta
+  «Modificada» (y «Incompleta» si se quitaron líneas). No es algo negativo: es el resultado normal de depurar.
+- Guardar una línea sin cambiarla ya no cuenta como modificarla. Volver a transcribir la sesión quita las marcas.
+- Las líneas eliminadas dejan de aparecer en las búsquedas y en el índice del asistente (se reconstruye solo).
+- Las sesiones que ya tenían líneas editadas a mano quedan marcadas como «Modificada» al actualizar.
+
 ## 0.10.1
 
 - **Modo compacto** (barra izquierda): oculta el texto y los canales de audio y pasa a la ventana flotante como

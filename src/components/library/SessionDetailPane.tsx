@@ -3,6 +3,9 @@ import { save } from "@tauri-apps/plugin-dialog";
 import {
   Archive,
   ArchiveRestore,
+  ArrowDownToLine,
+  ArrowUpToLine,
+  ListChecks,
   Bot,
   BookmarkPlus,
   CircleStop,
@@ -11,7 +14,6 @@ import {
   RefreshCw,
   RotateCcw,
   VolumeX,
-  Check,
   ChevronDown,
   Copy,
   Download,
@@ -46,7 +48,7 @@ import { forecastGaps, forecastRetranscribe, type RetranscribeForecast } from ".
 import type { ExportFormat, ExportOptions, NoteRecord, SegmentRecord, SessionSummaryRecord, TagRecord } from "../../types";
 import { AudioPlayerBar } from "../transcript/AudioPlayerBar";
 import { SessionAudioPanel } from "./SessionAudioPanel";
-import { Banner, EmptyState, Field, Spinner, TabBar } from "../ui/primitives";
+import { Banner, EmptyState, Field, Modal, Spinner, TabBar } from "../ui/primitives";
 import { FindInPane } from "../ui/FindInPane";
 import { speakerTone } from "../recorder/LiveTranscriptPane";
 
@@ -466,6 +468,15 @@ function MoreMenu({
   );
 }
 
+/** A deletion waiting for the user's confirmation. */
+interface PendingCut {
+  ids: number[];
+  gapIds: number[];
+  count: number;
+  fromMs: number;
+  toMs: number;
+}
+
 function SegmentRow({
   seg,
   active,
@@ -473,13 +484,20 @@ function SegmentRow({
   selectionMode,
   onSeek,
   onToggleSelect,
+  onStartSelect,
+  onCutBefore,
+  onCutAfter,
 }: {
   seg: SegmentRecord;
   active: boolean;
   selected: boolean;
   selectionMode: boolean;
   onSeek: (ms: number) => void;
-  onToggleSelect: (id: number) => void;
+  /** `range` is true with Shift: marks every line from the last one clicked to this one. */
+  onToggleSelect: (id: number, range: boolean) => void;
+  onStartSelect: (id: number) => void;
+  onCutBefore: (id: number) => void;
+  onCutAfter: (id: number) => void;
 }) {
   const { saveSegmentEdit, deleteSegmentAction, splitSegmentAction } = useLibraryStore();
   const [editing, setEditing] = useState(false);
@@ -517,13 +535,14 @@ function SegmentRow({
   return (
     <div
       data-segment-start={seg.startMs}
+      onClick={selectionMode ? (e) => onToggleSelect(seg.id, e.shiftKey) : undefined}
       className={`group relative grid grid-cols-[3.25rem_1fr] gap-x-3 rounded-md px-2 py-1.5 transition-colors ${
-        active ? "bg-accent-50 dark:bg-accent-950/40" : selected ? "bg-amber-50 dark:bg-amber-950/30" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
-      }`}
+        selectionMode ? "cursor-pointer select-none " : ""
+      }${active ? "bg-accent-50 dark:bg-accent-950/40" : selected ? "bg-amber-50 dark:bg-amber-950/30" : "hover:bg-zinc-50 dark:hover:bg-zinc-800/40"}`}
     >
       <div className="flex flex-col items-end gap-1 pt-0.5">
         {selectionMode ? (
-          <input type="checkbox" className="checkbox mt-0.5" checked={selected} onChange={() => onToggleSelect(seg.id)} aria-label="Seleccionar fragmento" />
+          <input type="checkbox" className="checkbox mt-0.5" checked={selected} onChange={() => {}} aria-label="Seleccionar línea" />
         ) : (
           <button
             type="button"
@@ -606,6 +625,15 @@ function SegmentRow({
             <>
               <button type="button" className="icon-btn h-6 w-6" title="Editar (doble clic)" onClick={() => setEditing(true)}>
                 <Edit3 className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" className="icon-btn h-6 w-6" title="Marcar varias líneas, desde esta" onClick={() => onStartSelect(seg.id)}>
+                <ListChecks className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" className="icon-btn h-6 w-6 hover:text-red-600" title="Eliminar desde aquí hasta el inicio" onClick={() => onCutBefore(seg.id)}>
+                <ArrowUpToLine className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" className="icon-btn h-6 w-6 hover:text-red-600" title="Eliminar desde aquí hasta el final" onClick={() => onCutAfter(seg.id)}>
+                <ArrowDownToLine className="h-3.5 w-3.5" />
               </button>
               <button type="button" className="icon-btn h-6 w-6 hover:text-red-600" title="Borrar fragmento" onClick={() => setConfirmDelete(true)}>
                 <Trash2 className="h-3.5 w-3.5" />
@@ -721,6 +749,7 @@ export function SessionDetailPane() {
     createTagAction,
     renameSpeakerAction,
     mergeSegmentsAction,
+    deleteSegmentsAction,
     batch,
   } = useLibraryStore();
   const setActiveSection = useAppStore((s) => s.setActiveSection);
@@ -738,6 +767,9 @@ export function SessionDetailPane() {
   const [seekMs, setSeekMs] = useState<number | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [anchorId, setAnchorId] = useState<number | null>(null);
+  const [pendingCut, setPendingCut] = useState<PendingCut | null>(null);
+  const [cutting, setCutting] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameFrom, setRenameFrom] = useState("");
   const [renameTo, setRenameTo] = useState("");
@@ -758,6 +790,8 @@ export function SessionDetailPane() {
     setConfirmDelete(false);
     setSelectionMode(false);
     setSelectedIds([]);
+    setAnchorId(null);
+    setPendingCut(null);
     setRenameOpen(false);
     setShowRetranscribe(false);
     setPlaybackMs(0);
@@ -851,6 +885,78 @@ export function SessionDetailPane() {
     ...gaps.map((gap) => ({ kind: "gap" as const, gap, at: gap.startMs })),
   ].sort((a, b) => a.at - b.at);
   const sessionTagIds = session.tags.map((t) => t.id);
+
+  // --- Bulk selection and cuts -------------------------------------------------------
+  const toggleSelect = (id: number, range: boolean) => {
+    setSelectedIds((prev) => {
+      if (range && anchorId !== null && anchorId !== id) {
+        const a = segments.findIndex((x) => x.id === anchorId);
+        const b = segments.findIndex((x) => x.id === id);
+        if (a >= 0 && b >= 0) {
+          const [from, to] = a < b ? [a, b] : [b, a];
+          const ids = segments.slice(from, to + 1).map((x) => x.id);
+          return Array.from(new Set([...prev, ...ids]));
+        }
+      }
+      return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+    });
+    setAnchorId(id);
+  };
+  const leaveSelection = () => {
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setAnchorId(null);
+  };
+  const startSelectionAt = (id: number) => {
+    setSelectionMode(true);
+    setSelectedIds([id]);
+    setAnchorId(id);
+  };
+  /** Asks to delete these lines; untranscribed stretches that fall inside the cut go with them. */
+  const askCut = (ids: number[], gapIds: number[]) => {
+    const picked = segments.filter((x) => ids.includes(x.id));
+    if (picked.length === 0) return;
+    setPendingCut({
+      ids,
+      gapIds,
+      count: picked.length,
+      fromMs: Math.min(...picked.map((x) => x.startMs)),
+      toMs: Math.max(...picked.map((x) => x.endMs)),
+    });
+  };
+  const cutFrom = (id: number, direction: "before" | "after") => {
+    const at = timeline.findIndex((item) => item.kind === "seg" && item.seg.id === id);
+    if (at < 0) return;
+    const part = direction === "before" ? timeline.slice(0, at + 1) : timeline.slice(at);
+    askCut(
+      part.flatMap((item) => (item.kind === "seg" ? [item.seg.id] : [])),
+      part.flatMap((item) => (item.kind === "gap" ? [item.gap.id] : []))
+    );
+  };
+  const askCutSelection = () => {
+    const chosen = new Set(selectedIds);
+    // A gap goes too when the lines on both sides of it are being deleted.
+    const gapIds: number[] = [];
+    timeline.forEach((item, i) => {
+      if (item.kind !== "gap") return;
+      const before = [...timeline.slice(0, i)].reverse().find((x) => x.kind === "seg");
+      const after = timeline.slice(i + 1).find((x) => x.kind === "seg");
+      if (before?.kind === "seg" && after?.kind === "seg" && chosen.has(before.seg.id) && chosen.has(after.seg.id)) {
+        gapIds.push(item.gap.id);
+      }
+    });
+    askCut(selectedIds, gapIds);
+  };
+  const confirmCut = async () => {
+    if (!pendingCut) return;
+    setCutting(true);
+    const n = await deleteSegmentsAction(session.id, pendingCut.ids, pendingCut.gapIds);
+    setCutting(false);
+    if (n > 0 || pendingCut.ids.length === 0) {
+      setPendingCut(null);
+      leaveSelection();
+    }
+  };
 
   const saveTitle = async () => {
     if (titleDraft.trim() && titleDraft.trim() !== session.title) {
@@ -1059,13 +1165,11 @@ export function SessionDetailPane() {
               <button
                 type="button"
                 className={`btn btn-ghost btn-sm ${selectionMode ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}
-                onClick={() => {
-                  setSelectionMode((v) => !v);
-                  setSelectedIds([]);
-                }}
+                title="Marca varias líneas para eliminarlas o unirlas"
+                onClick={() => (selectionMode ? leaveSelection() : setSelectionMode(true))}
               >
-                <Merge className="h-3.5 w-3.5" />
-                Unir fragmentos
+                <ListChecks className="h-3.5 w-3.5" />
+                Seleccionar
               </button>
             </div>
           )}
@@ -1074,31 +1178,57 @@ export function SessionDetailPane() {
 
       {showRetranscribe && <RetranscribeDialog session={session} gapsOnly={gapsOnly} onClose={() => setShowRetranscribe(false)} />}
 
-      {gaps.length > 0 && session.endedAt && !showRetranscribe && (
-        <div className="shrink-0 px-4 pt-2">
-          <Banner
-            tone="warning"
-            action={
-              session.audioPath ? (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    setGapsOnly(true);
-                    setShowRetranscribe(true);
-                  }}
-                >
-                  Transcribir tramos pendientes
-                </button>
-              ) : undefined
-            }
-          >
-            Transcripción incompleta: {gaps.length === 1 ? "hay 1 tramo" : `hay ${gaps.length} tramos`} (
-            {formatDuration(gaps.reduce((t, g) => t + (g.endMs - g.startMs), 0))}) grabados sin transcribir.
-            {session.audioPath ? " El audio está guardado, así que puedes completarlos cuando quieras." : " Esta sesión no tiene audio guardado."}
-          </Banner>
-        </div>
-      )}
+      {!showRetranscribe && (() => {
+        const removed = session.removedLines ?? 0;
+        const hasGaps = gaps.length > 0 && !!session.endedAt;
+        const edited = !!session.editedAt;
+        // Lines whose words were changed (deleting lines alone does not count as that).
+        const reworded = segments.some((x) => x.isEdited) || (edited && removed === 0);
+        if (!hasGaps && removed === 0 && !edited) return null;
+        // Missing audio (gaps) is a warning; hand edits are only information.
+        return (
+          <div className="shrink-0 px-4 pt-2">
+            <Banner
+              tone={hasGaps ? "warning" : "info"}
+              action={
+                hasGaps && session.audioPath ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setGapsOnly(true);
+                      setShowRetranscribe(true);
+                    }}
+                  >
+                    Transcribir tramos pendientes
+                  </button>
+                ) : undefined
+              }
+            >
+              <div className="space-y-1">
+                {hasGaps && (
+                  <p>
+                    Transcripción incompleta: {gaps.length === 1 ? "hay 1 tramo" : `hay ${gaps.length} tramos`} (
+                    {formatDuration(gaps.reduce((t, g) => t + (g.endMs - g.startMs), 0))}) grabados sin transcribir.
+                    {session.audioPath ? " El audio está guardado, así que puedes completarlos cuando quieras." : " Esta sesión no tiene audio guardado."}
+                  </p>
+                )}
+                {removed > 0 && (
+                  <p>
+                    Transcripción modificada e incompleta: se {removed === 1 ? "ha eliminado 1 línea" : `han eliminado ${removed} líneas`} a mano
+                    (partes que no interesaban). El audio original no cambia.
+                  </p>
+                )}
+                {reworded && (
+                  <p>
+                    Transcripción modificada a mano: se han corregido o ajustado líneas. Es normal al pulir una reunión; si la vuelves a transcribir se pierden esos cambios.
+                  </p>
+                )}
+              </div>
+            </Banner>
+          </div>
+        );
+      })()}
 
       {queuedHere.length > 0 && (
         <div className="shrink-0 px-4 pt-2">
@@ -1192,26 +1322,42 @@ export function SessionDetailPane() {
       )}
 
       {tab === "transcript" && selectionMode && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-zinc-200 bg-amber-50 px-4 py-2 text-xs dark:border-zinc-800 dark:bg-amber-950/30">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-amber-50 px-4 py-2 text-xs dark:border-zinc-800 dark:bg-amber-950/30">
           <span className="text-amber-900 dark:text-amber-100">
-            {selectedIds.length < 2 ? "Marca dos o más fragmentos para unirlos en uno." : `${selectedIds.length} fragmentos seleccionados.`}
+            {selectedIds.length === 0
+              ? "Marca líneas con un clic. Con Mayús + clic marcas todas las de en medio."
+              : selectedIds.length === 1
+                ? "1 línea marcada."
+                : `${selectedIds.length} líneas marcadas.`}
           </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedIds(segments.map((x) => x.id))}>
+            Marcar todas
+          </button>
+          {selectedIds.length > 0 && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedIds([])}>
+              Quitar marcas
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-primary btn-sm ml-auto"
+            className="btn btn-sm ml-auto"
             disabled={selectedIds.length < 2}
+            title="Junta las líneas marcadas en una sola"
             onClick={() =>
               void mergeSegmentsAction(session.id, selectedIds).then(() => {
-                setSelectedIds([]);
-                setSelectionMode(false);
+                leaveSelection();
               })
             }
           >
-            <Check className="h-3.5 w-3.5" />
+            <Merge className="h-3.5 w-3.5" />
             Unir
           </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectionMode(false)}>
-            Cancelar
+          <button type="button" className="btn btn-danger btn-sm" disabled={selectedIds.length === 0} onClick={askCutSelection}>
+            <Trash2 className="h-3.5 w-3.5" />
+            Eliminar
+          </button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={leaveSelection}>
+            Terminar
           </button>
         </div>
       )}
@@ -1282,15 +1428,46 @@ export function SessionDetailPane() {
                     setFollow(true);
                     handleSeek(ms);
                   }}
-                  onToggleSelect={(id) =>
-                    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-                  }
+                  onToggleSelect={toggleSelect}
+                  onStartSelect={startSelectionAt}
+                  onCutBefore={(id) => cutFrom(id, "before")}
+                  onCutAfter={(id) => cutFrom(id, "after")}
                 />
               )
             )}
           </div>
         )}
       </div>
+
+      {pendingCut && (
+        <Modal label="Eliminar líneas" busy={cutting} onClose={() => setPendingCut(null)} className="max-w-md">
+          <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Trash2 className="h-4 w-4 text-red-600" />
+              {pendingCut.count === 1 ? "Eliminar 1 línea" : `Eliminar ${pendingCut.count} líneas`}
+            </h2>
+            <button type="button" className="icon-btn" onClick={() => setPendingCut(null)} disabled={cutting} title="Cerrar">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="space-y-2 p-4 text-xs text-zinc-600 dark:text-zinc-300">
+            <p>
+              Se quita de la transcripción lo que hay entre {formatShortClock(pendingCut.fromMs)} y {formatShortClock(pendingCut.toMs)}
+              {pendingCut.gapIds.length > 0 && ` (con ${pendingCut.gapIds.length === 1 ? "un tramo sin transcribir" : `${pendingCut.gapIds.length} tramos sin transcribir`})`}.
+            </p>
+            <p>El audio y las notas no cambian. Esta acción no se puede deshacer, y la sesión quedará marcada como incompleta porque se ha eliminado parte de la transcripción.</p>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
+            <button type="button" className="btn btn-sm" onClick={() => setPendingCut(null)} disabled={cutting}>
+              Cancelar
+            </button>
+            <button type="button" className="btn btn-danger btn-sm" onClick={() => void confirmCut()} disabled={cutting}>
+              {cutting ? <Spinner className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+              Eliminar
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {addTranscriptOpen && (
         <AddTranscriptDialog

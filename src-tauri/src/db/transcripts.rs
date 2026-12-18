@@ -288,7 +288,12 @@ impl Database {
             params![session_id],
         )?;
         tx.execute("DELETE FROM chunks WHERE session_id = ?1", params![session_id])?;
-        tx.execute("UPDATE sessions SET updated_at = ?1 WHERE id = ?2", params![Utc::now().to_rfc3339(), session_id])?;
+        // A reviewed merge is a manual change of the transcript (lines it drops are not
+        // counted as «removed»: they were duplicates or noise of the other transcript).
+        tx.execute(
+            "UPDATE sessions SET updated_at = ?1, edited_at = COALESCE(edited_at, ?1) WHERE id = ?2",
+            params![Utc::now().to_rfc3339(), session_id],
+        )?;
         tx.commit()?;
         Ok((texts, speakers))
     }

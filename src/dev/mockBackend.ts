@@ -21,6 +21,7 @@ const mkSession = (id: string, title: string, minAgo: number, dur: number, mode:
   sttModel: "whisper-large-v3-turbo-q5", sttEngine: "whisper.cpp", language: "es", audioPath: "C:\\audio\\demo.wav", folderId, summary: null,
   isFavorite: fav, createdAt: iso(minAgo), updatedAt: iso(minAgo), segmentCount: 6, noteCount: 1, tags: t,
   archivedAt: null as string | null, deletedAt: null as string | null,
+  editedAt: null as string | null, removedLines: 0,
 });
 const sessions = [
   mkSession("s1", "Comité de producto semanal", 45, 2_730_000, "dual", "f1", true, [tags[0]]),
@@ -291,6 +292,14 @@ export function installMockBackend() {
         ];
       case "get_local_llm_status":
         return { running: false, modelId: null, baseUrl: null, runtimeInstalled: true };
+      case "delete_segments": {
+        const ids = a.segmentIds as number[];
+        let n = 0;
+        for (const id of ids) { const i = segments.findIndex((g) => g.id === id); if (i >= 0) { segments.splice(i, 1); n++; } }
+        const s = sessions.find((x) => x.id === a.sessionId);
+        if (s) { s.editedAt = s.editedAt ?? iso(0); s.removedLines += n; s.segmentCount = segments.length; }
+        return n;
+      }
       case "get_session_detail": {
         const s = sessions.find((x) => x.id === a.sessionId) ?? sessions[0];
         return { session: s, segments: segments.map((g) => ({ ...g, sessionId: s.id })), notes: [{ id: "n1", sessionId: s.id, timestampMs: 44_000, content: "Decisión: Laura valida los índices", createdAt: iso(40), updatedAt: iso(40) }] };

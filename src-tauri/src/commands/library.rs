@@ -213,11 +213,27 @@ pub fn update_segment(
 
 #[tauri::command]
 pub fn delete_segment(state: State<'_, AppState>, segment_id: i64) -> Result<(), AppError> {
-    let db = state
+    let mut db = state
         .db
         .lock()
         .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
     db.delete_segment(segment_id)
+}
+
+/// Deletes several lines at once: a hand-picked set, a stretch, or everything from or up to a
+/// line. `gap_ids` are the untranscribed stretches inside the cut.
+#[tauri::command]
+pub fn delete_segments(
+    state: State<'_, AppState>,
+    session_id: String,
+    segment_ids: Vec<i64>,
+    gap_ids: Option<Vec<i64>>,
+) -> Result<usize, AppError> {
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| AppError::Database("No se pudo acceder a la base de datos.".to_string()))?;
+    db.delete_segments(&session_id, &segment_ids, &gap_ids.unwrap_or_default())
 }
 
 #[tauri::command]

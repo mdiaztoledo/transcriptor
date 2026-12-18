@@ -484,8 +484,23 @@ export function SessionList() {
                           <span className="text-zinc-300 dark:text-zinc-600">|</span>
                           <span className="min-w-0 truncate">{CAPTURE_MODE_LABEL[s.captureMode] ?? s.captureMode}</span>
                           {!s.endedAt && <span className="chip ml-auto shrink-0 bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">En curso</span>}
-                          {s.endedAt && (s.gapCount ?? 0) > 0 && (
-                            <span className="chip ml-auto shrink-0 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">Incompleta</span>
+                          {s.endedAt && ((s.gapCount ?? 0) > 0 || (s.removedLines ?? 0) > 0) && (
+                            <span
+                              className="chip ml-auto shrink-0 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+                              title={(s.gapCount ?? 0) > 0 ? "Hay tramos sin transcribir" : "Se han eliminado líneas a mano"}
+                            >
+                              Incompleta
+                            </span>
+                          )}
+                          {s.editedAt && (
+                            <span
+                              className={`chip shrink-0 bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 ${
+                                (s.gapCount ?? 0) > 0 || (s.removedLines ?? 0) > 0 ? "" : "ml-auto"
+                              }`}
+                              title="La transcripción se ha modificado a mano"
+                            >
+                              Modificada
+                            </span>
                           )}
                           {s.endedAt && s.segmentCount === 0 && s.audioPath && (
                             <span className="chip ml-auto shrink-0 bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">Sin transcribir</span>

@@ -319,7 +319,8 @@ impl Database {
             }
         }
         tx.execute(
-            "UPDATE sessions SET stt_model = ?1, stt_engine = ?2, language = ?3, updated_at = ?4 WHERE id = ?5",
+            "UPDATE sessions SET stt_model = ?1, stt_engine = ?2, language = ?3, updated_at = ?4,
+                    edited_at = NULL, removed_lines = 0 WHERE id = ?5",
             params![stt_model, stt_engine, language, now, session_id],
         )?;
         tx.commit()?;

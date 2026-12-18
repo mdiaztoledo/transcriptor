@@ -548,6 +548,8 @@ mod tests {
                 archived_at: None,
                 deleted_at: None,
                 gap_count: 0,
+                edited_at: None,
+                removed_lines: 0,
             },
             segments: vec![
                 SegmentRecord {

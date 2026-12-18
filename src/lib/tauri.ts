@@ -708,6 +708,11 @@ export async function deleteSegment(segmentId: number): Promise<void> {
   return invoke<void>("delete_segment", { segmentId });
 }
 
+/** Deletes several lines at once (and the untranscribed stretches inside a cut). */
+export async function deleteSegments(sessionId: string, segmentIds: number[], gapIds: number[] = []): Promise<number> {
+  return invoke<number>("delete_segments", { sessionId, segmentIds, gapIds });
+}
+
 export async function renameSpeaker(params: {
   sessionId: string;
   oldSpeaker: string;

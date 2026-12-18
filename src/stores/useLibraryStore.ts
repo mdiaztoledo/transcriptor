@@ -23,6 +23,7 @@ import {
   deleteFolder,
   deleteNote,
   deleteSegment,
+  deleteSegments,
   deleteTag,
   exportSessionContent,
   exportSessionToFile,
@@ -188,6 +189,8 @@ interface LibraryStoreState {
     speakerLabel?: string | null
   ) => Promise<boolean>;
   deleteSegmentAction: (segmentId: number) => Promise<void>;
+  /** Deletes several lines in one go. Returns how many were deleted. */
+  deleteSegmentsAction: (sessionId: string, segmentIds: number[], gapIds?: number[]) => Promise<number>;
   renameSpeakerAction: (
     sessionId: string,
     oldSpeaker: string,
@@ -731,6 +734,20 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => {
 
     deleteSegmentAction: async (segmentId) => {
       await mutate(() => deleteSegment(segmentId));
+    },
+
+    deleteSegmentsAction: async (sessionId, segmentIds, gapIds = []) => {
+      set({ error: null });
+      try {
+        const n = await deleteSegments(sessionId, segmentIds, gapIds);
+        await get().refreshActiveDetail();
+        await get().refreshList();
+        set({ notice: n === 1 ? "Línea eliminada." : `${n} líneas eliminadas.` });
+        return n;
+      } catch (err) {
+        set({ error: formatTauriError(err) });
+        return 0;
+      }
     },
 
     renameSpeakerAction: async (sessionId, oldSpeaker, newSpeaker) => {

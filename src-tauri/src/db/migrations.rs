@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 use crate::ai::prompts::builtin_prompt_templates;
 use crate::error::AppError;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 10;
+pub const LATEST_SCHEMA_VERSION: i64 = 11;
 
 const MIGRATION_0_NAME: &str = "initial_bootstrap";
 const MIGRATION_1_NAME: &str = "phase4_core_schema_fts5_vec";
@@ -17,6 +17,7 @@ const MIGRATION_7_NAME: &str = "v0_5_audio_formats_acceleration_gaps";
 const MIGRATION_8_NAME: &str = "v0_7_library_conversations_local_rag_default";
 const MIGRATION_9_NAME: &str = "v0_9_supporting_transcripts";
 const MIGRATION_10_NAME: &str = "v0_10_activity_queue";
+const MIGRATION_11_NAME: &str = "v0_10_2_manual_edit_marks";
 
 /// Applies all pending database migrations idempotently inside transactions.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
@@ -31,6 +32,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), AppError> {
     apply_migration_8(conn)?;
     apply_migration_9(conn)?;
     apply_migration_10(conn)?;
+    apply_migration_11(conn)?;
     Ok(())
 }
 
@@ -573,6 +575,27 @@ fn apply_migration_8(conn: &mut Connection) -> Result<(), AppError> {
         params![now],
     )?;
     record_migration(&tx, 8, MIGRATION_8_NAME)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// v0.10.2: marks for transcripts changed by hand. `edited_at` is set the first time the
+/// main transcript is edited; `removed_lines` counts the lines the user deleted.
+fn apply_migration_11(conn: &mut Connection) -> Result<(), AppError> {
+    if is_migration_applied(conn, 11)? {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "
+        ALTER TABLE sessions ADD COLUMN edited_at TEXT;
+        ALTER TABLE sessions ADD COLUMN removed_lines INTEGER NOT NULL DEFAULT 0;
+        -- Sessions whose text was already edited by hand before this version.
+        UPDATE sessions SET edited_at = updated_at
+         WHERE EXISTS (SELECT 1 FROM segments g WHERE g.session_id = sessions.id AND g.is_edited = 1);
+        ",
+    )?;
+    record_migration(&tx, 11, MIGRATION_11_NAME)?;
     tx.commit()?;
     Ok(())
 }
